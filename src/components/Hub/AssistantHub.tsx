@@ -1,8 +1,10 @@
-import { CornerDownLeft, Mic, Square, X } from 'lucide-react';
+import { Check, CornerDownLeft, ExternalLink, Mic, Monitor, Pencil, Square, X } from 'lucide-react';
 import { useState } from 'react';
 import type {
   AssistantConfig,
+  GroundingSource,
   InsightWindowRecord,
+  PendingActionProposal,
   SingleWindowAction,
 } from '../../types/assistant';
 
@@ -11,20 +13,30 @@ interface AssistantHubProps {
   config: AssistantConfig;
   isBusy: boolean;
   isListening: boolean;
+  speechDetected?: boolean;
+  wakeState?: 'off' | 'ready' | 'hearing';
+  wakeChecking?: boolean;
+  wakeHeardHint?: string | null;
   isSpeaking: boolean;
   liveTranscript: string;
   waveformBars: number[];
   micError: string | null;
   errorBanner: string | null;
+  pendingProposal?: PendingActionProposal | null;
   latestReply: {
     query: string;
     spokenReply: string;
     providerUsed: string;
     latencyMs: number;
+    groundingSources?: GroundingSource[];
   } | null;
   onToggleListening: () => void;
   onStopSpeaking: () => void;
   onSendTextCommand: (text: string) => Promise<void>;
+  onCaptureScreenAndAsk?: (prompt?: string) => Promise<void>;
+  onConfirmProposal?: (proposalId: string) => Promise<void>;
+  onCancelProposal?: () => Promise<void>;
+  onOpenExternal?: (url: string) => void;
   onDismissError: () => void;
   onWindowAction: (action: SingleWindowAction, id: string) => void;
 }
@@ -40,13 +52,22 @@ const VOICE_PRESETS = [
     id: 'preset-semiconductors',
     label: 'NVIDIA vs AMD Margins',
     prompt:
-      'Compare NVIDIA, AMD, and Intel data center revenue and gross margins with a chart and research brief',
+      'Compare NVIDIA, AMD, and Intel data centre revenue and gross margins with a chart and research brief',
   },
   {
-    id: 'preset-code',
-    label: 'Realtime Voice Stream Code',
-    prompt:
-      'Show me a TypeScript realtime voice WebSocket stream controller with architecture notes',
+    id: 'preset-webcam',
+    label: 'Live Webcam',
+    prompt: 'Open a live webcam window',
+  },
+  {
+    id: 'preset-telemetry',
+    label: 'Live PC Telemetry',
+    prompt: 'Open live PC telemetry diagnostics',
+  },
+  {
+    id: 'preset-timer',
+    label: '5-Min Timer',
+    prompt: 'Set a 5 minute timer',
   },
   {
     id: 'preset-notes',
@@ -60,15 +81,24 @@ export function AssistantHub({
   config,
   isBusy,
   isListening,
+  speechDetected = false,
+  wakeState = 'off',
+  wakeChecking = false,
+  wakeHeardHint = null,
   isSpeaking,
   liveTranscript,
   waveformBars,
   micError,
   errorBanner,
+  pendingProposal,
   latestReply,
   onToggleListening,
   onStopSpeaking,
   onSendTextCommand,
+  onCaptureScreenAndAsk,
+  onConfirmProposal,
+  onCancelProposal,
+  onOpenExternal,
   onDismissError,
   onWindowAction,
 }: AssistantHubProps) {
@@ -99,6 +129,24 @@ export function AssistantHub({
           {isListening ? <Square size={16} /> : <Mic size={18} />}
         </button>
 
+        {onCaptureScreenAndAsk && (
+          <button
+            id="screen-vision-btn"
+            type="button"
+            className="toolbar-btn screen-vision-btn"
+            disabled={isBusy}
+            onClick={() => {
+              const prompt = inputText.trim() || undefined;
+              if (prompt) setInputText('');
+              void onCaptureScreenAndAsk(prompt);
+            }}
+            title="Capture screen and ask Braga what's on it"
+            aria-label="Inspect my screen"
+          >
+            <Monitor size={15} />
+          </button>
+        )}
+
         <div
           className={`waveform-box ${
             isListening ? 'active' : isSpeaking ? 'speaking' : ''
@@ -126,9 +174,29 @@ export function AssistantHub({
             type="text"
             className="command-input"
             placeholder={
-              isListening
-                ? 'Braga is listening… speak your directive or click FINISH'
-                : 'Issue voice directive to Braga, or type command — e.g., "Compare NVIDIA, AMD, and Intel margins"'
+              isBusy
+                ? 'Transcribing your speech & preparing response…'
+                : isListening
+                  ? speechDetected
+                    ? 'Hearing you… pause briefly to send to Braga'
+                    : config.handsFreeVad
+                      ? 'Braga is listening… speak now (auto-dispatches when you pause)'
+                      : 'Braga is listening… speak your directive or click FINISH'
+                  : wakeChecking
+                    ? config.alwaysListeningMode
+                      ? 'Transcribing your speech & preparing response…'
+                      : 'Checking speech for keyword "Braga"…'
+                    : wakeState === 'hearing'
+                      ? config.alwaysListeningMode
+                        ? 'Hearing you… pause briefly to send to Braga'
+                        : 'Hearing voice… pause briefly to check for "Braga"'
+                      : !config.alwaysListeningMode && wakeHeardHint
+                        ? `Heard "${wakeHeardHint}" — include "Braga" to activate`
+                        : config.alwaysListeningMode
+                          ? 'Always listening — speak any command directly (no keyword needed), or type below'
+                          : config.wakeWordEnabled
+                            ? 'Say "Braga, …" hands-free, click the mic, or type a command'
+                            : 'Issue voice directive to Braga, or type command — e.g., "Compare NVIDIA, AMD, and Intel margins"'
             }
             value={isListening ? liveTranscript : inputText}
             onChange={(e) => {
@@ -192,14 +260,93 @@ export function AssistantHub({
         </div>
       )}
 
+      {pendingProposal && onConfirmProposal && onCancelProposal && (
+        <div className="hub-confirm-bar" role="region" aria-label="Confirm proposed Braga actions">
+          <div className="hub-confirm-info">
+            <span className="hub-confirm-badge">CONFIRM ACTION</span>
+            <div className="hub-confirm-pills">
+              {pendingProposal.descriptions.map((desc, idx) => (
+                <span key={idx} className="hub-confirm-pill">
+                  {desc}
+                </span>
+              ))}
+            </div>
+          </div>
+          <div className="hub-confirm-actions">
+            <button
+              id="confirm-enact-btn"
+              type="button"
+              className="primary-btn"
+              disabled={isBusy}
+              onClick={() => void onConfirmProposal(pendingProposal.id)}
+            >
+              <Check size={13} />
+              Confirm &amp; Enact
+            </button>
+            <button
+              type="button"
+              className="toolbar-btn"
+              disabled={isBusy}
+              onClick={() => {
+                setInputText(pendingProposal.transcript);
+                void onCancelProposal();
+              }}
+              title="Edit your query before running"
+            >
+              <Pencil size={12} />
+              Edit
+            </button>
+            <button
+              id="cancel-enact-btn"
+              type="button"
+              className="toolbar-btn"
+              disabled={isBusy}
+              onClick={() => void onCancelProposal()}
+            >
+              <X size={12} />
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
       {latestReply && (
         <div className="hub-reply-strip">
           <div className="hub-reply-text">
-            <span className="hub-reply-query">
-              BRAGA // “{latestReply.query}” [{latestReply.providerUsed.toUpperCase()} ·{' '}
-              {latestReply.latencyMs}MS]
-            </span>
-            {latestReply.spokenReply}
+            {latestReply.query !== 'SYSTEM BOOT' && (
+              <div className="hub-transcript-row">
+                <span className="hub-transcript-tag">YOU SAID</span>
+                <span className="hub-transcript-quote">
+                  “{latestReply.query}”
+                </span>
+                <span className="hub-reply-meta">
+                  [{latestReply.providerUsed.toUpperCase()} · {latestReply.latencyMs}MS]
+                </span>
+              </div>
+            )}
+            <div className="hub-braga-row">
+              <span className="hub-reply-query">
+                BRAGA{latestReply.query === 'SYSTEM BOOT' ? ' // SYSTEM BOOT' : ''}
+              </span>
+              <span>{latestReply.spokenReply}</span>
+            </div>
+            {latestReply.groundingSources && latestReply.groundingSources.length > 0 && (
+              <div className="hub-sources-row">
+                <span className="hub-sources-label">SOURCES:</span>
+                {latestReply.groundingSources.slice(0, 4).map((src, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    className="hub-source-chip"
+                    onClick={() => onOpenExternal?.(src.uri)}
+                    title={src.uri}
+                  >
+                    <ExternalLink size={10} />
+                    {src.title.slice(0, 32)}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
           {isSpeaking && (
             <button

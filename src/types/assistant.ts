@@ -1,6 +1,16 @@
-export type InsightWindowType = 'chart' | 'research' | 'code' | 'notes';
+export type InsightWindowType =
+  | 'chart'
+  | 'research'
+  | 'code'
+  | 'notes'
+  | 'webcam'
+  | 'web'
+  | 'telemetry'
+  | 'timer';
 
-export type AIProvider = 'gemini' | 'openai' | 'demo';
+export type AIProvider = 'lmstudio' | 'gemini' | 'openai' | 'demo';
+
+export type VoiceProfile = 'scottish-local' | 'scottish-cloud' | 'system-uk';
 
 export interface ChartKPI {
   label: string;
@@ -81,11 +91,89 @@ export interface NotesPayload {
   items: NoteItem[];
 }
 
+export interface WebcamPayload {
+  kind: 'webcam';
+  label?: string;
+  mirrored?: boolean;
+  autoAnalysePrompt?: string;
+}
+
+export interface WebPayload {
+  kind: 'web';
+  url: string;
+  description?: string;
+  autoResolvedNotice?: string;
+  singleImageQuery?: string;
+  displayMode?: 'web' | 'image';
+}
+
+export interface TelemetryPayload {
+  kind: 'telemetry';
+  focus?: 'overview' | 'cpu' | 'memory' | 'storage';
+  refreshIntervalMs?: number;
+}
+
+export interface TimerEntry {
+  id: string;
+  label: string;
+  durationSec: number;
+  remainingSec: number;
+  running: boolean;
+  completed?: boolean;
+  mode?: 'countdown' | 'stopwatch';
+}
+
+export interface TimerPayload {
+  kind: 'timer';
+  timers: TimerEntry[];
+}
+
 export type InsightPayload =
   | ChartPayload
   | ResearchPayload
   | CodePayload
-  | NotesPayload;
+  | NotesPayload
+  | WebcamPayload
+  | WebPayload
+  | TelemetryPayload
+  | TimerPayload;
+
+export interface SystemTelemetrySnapshot {
+  timestamp: number;
+  hostname: string;
+  platform: string;
+  cpuModel: string;
+  cpuCores: number;
+  cpuUsagePercent: number;
+  memUsedGb: number;
+  memTotalGb: number;
+  memUsagePercent: number;
+  uptimeSec: number;
+  drives: Array<{
+    name: string;
+    usedGb: number;
+    totalGb: number;
+    usagePercent: number;
+  }>;
+  battery?: {
+    percent: number;
+    charging: boolean;
+  };
+  networkInterfaces: string[];
+}
+
+export type SystemCommandKind =
+  | 'launch_app'
+  | 'close_app'
+  | 'open_folder'
+  | 'open_url'
+  | 'media_control';
+
+export interface SystemCommandSpec {
+  command: SystemCommandKind;
+  target: string;
+  label?: string;
+}
 
 export interface WindowBounds {
   x: number;
@@ -112,8 +200,15 @@ export interface AssistantConfig {
   geminiModel: string;
   openaiApiKey: string;
   openaiModel: string;
+  lmStudioBaseUrl: string;
+  lmStudioModel: string;
   voiceOutputEnabled: boolean;
+  voiceProfile: VoiceProfile;
   handsFreeVad: boolean;
+  confirmBeforeEnact: boolean;
+  webSearchEnabled: boolean;
+  wakeWordEnabled: boolean;
+  alwaysListeningMode: boolean;
   speechRate: number;
   globalShortcut: string;
   alwaysOnTopHub: boolean;
@@ -129,20 +224,96 @@ export interface ConversationTurn {
   latencyMs?: number;
 }
 
+export interface TranscriptLogEntry {
+  id: string;
+  timestamp: number;
+  kind: 'exchange' | 'wake_ignored';
+  transcript: string;
+  spokenReply?: string;
+  providerUsed?: AIProvider | 'braga';
+  latencyMs?: number;
+  actionsSummary?: string[];
+  error?: string;
+}
+
 export interface AskAssistantRequest {
   text?: string;
   audioBase64?: string;
   audioMimeType?: string;
+  imageBase64?: string;
+  imageMimeType?: string;
   focusedWindowId?: string;
+  wakeWordMode?: boolean;
+  continuousListenMode?: boolean;
+  skipConfirmation?: boolean;
+}
+
+export interface WindowResizeSpec {
+  scale?: number;
+  width?: number;
+  height?: number;
+  preset?: 'maximize' | 'large' | 'medium' | 'small';
+}
+
+export type WindowSnapZone =
+  | 'left-half'
+  | 'right-half'
+  | 'top-half'
+  | 'bottom-half'
+  | 'top-left'
+  | 'top-right'
+  | 'bottom-left'
+  | 'bottom-right'
+  | 'left-third'
+  | 'centre-third'
+  | 'right-third'
+  | 'left-two-thirds'
+  | 'right-two-thirds'
+  | 'centre'
+  | 'maximize'
+  | 'pip-top-right'
+  | 'pip-bottom-right'
+  | 'pip-top-left'
+  | 'pip-bottom-left';
+
+export interface WindowPositionSpec {
+  zone?: WindowSnapZone;
+  display?: 'primary' | 'next' | 'previous' | number;
+  nudgeX?: number;
+  nudgeY?: number;
+  pinned?: boolean;
 }
 
 export interface ToolActionInstruction {
-  action: 'spawn_window' | 'update_window' | 'close_window' | 'arrange_windows';
+  action:
+    | 'spawn_window'
+    | 'update_window'
+    | 'close_window'
+    | 'resize_window'
+    | 'position_window'
+    | 'arrange_windows'
+    | 'system_command';
   windowId?: string;
   windowType?: InsightWindowType;
   title?: string;
   payload?: InsightPayload;
-  arrangeMode?: 'tile' | 'cascade' | 'closeAll' | 'minimizeAll';
+  arrangeMode?: ArrangeMode;
+  resize?: WindowResizeSpec;
+  position?: WindowPositionSpec;
+  systemCommand?: SystemCommandSpec;
+}
+
+export interface GroundingSource {
+  title: string;
+  uri: string;
+}
+
+export interface PendingActionProposal {
+  id: string;
+  transcript: string;
+  summary: string;
+  actions: ToolActionInstruction[];
+  descriptions: string[];
 }
 
 export interface AskAssistantResponse {
@@ -155,15 +326,59 @@ export interface AskAssistantResponse {
   providerUsed: AIProvider;
   latencyMs: number;
   error?: string;
+  ignored?: boolean;
+  ignoredTranscript?: string;
+  wakeActivated?: boolean;
+  openHistoryDrawer?: boolean;
+  awaitingConfirmation?: boolean;
+  pendingProposal?: PendingActionProposal;
+  groundingSources?: GroundingSource[];
+  systemCommandResults?: string[];
+  historyCount?: number;
 }
 
-export type SingleWindowAction = 'focus' | 'close' | 'minimize' | 'togglePin';
-export type ArrangeMode = 'tile' | 'cascade' | 'closeAll' | 'minimizeAll';
+export type SingleWindowAction =
+  | 'focus'
+  | 'close'
+  | 'minimize'
+  | 'toggleMaximize'
+  | 'togglePin';
+export type ArrangeMode =
+  | 'tile'
+  | 'cascade'
+  | 'sideBySide'
+  | 'topBottom'
+  | 'focusLeft'
+  | 'swap'
+  | 'closeAll'
+  | 'minimizeAll';
 
 export interface VoxDeskAPI {
   isElectron: boolean;
   platform: string;
   ask: (req: AskAssistantRequest) => Promise<AskAssistantResponse>;
+  confirmPendingActions: (proposalId?: string) => Promise<AskAssistantResponse>;
+  cancelPendingActions: () => Promise<void>;
+  getHistory?: () => Promise<TranscriptLogEntry[]>;
+  getHistoryPath?: () => Promise<string | null>;
+  revealHistoryFile?: () => Promise<boolean>;
+  logUatEvent?: (
+    category: 'window' | 'webview' | 'system' | 'error',
+    event: string,
+    details?: Record<string, unknown>
+  ) => Promise<void>;
+  clearHistory: () => Promise<void>;
+  captureScreen?: () => Promise<{ imageBase64: string; imageMimeType: string } | null>;
+  getTelemetry: () => Promise<SystemTelemetrySnapshot>;
+  openExternal?: (url: string) => Promise<boolean>;
+  resolveWebFallback?: (req: {
+    failedUrl: string;
+    title?: string;
+    description?: string;
+    errorReason?: string;
+    attemptedUrls?: string[];
+  }) => Promise<{ resolvedUrl: string; reason: string; status: number }>;
+  listLmStudioModels?: (baseUrl?: string) => Promise<string[]>;
   getWindows: () => Promise<InsightWindowRecord[]>;
   getWindowById: (id: string) => Promise<InsightWindowRecord | null>;
   updateWindowPayload: (
@@ -178,6 +393,11 @@ export interface VoxDeskAPI {
   arrangeWindows: (mode: ArrangeMode) => Promise<InsightWindowRecord[]>;
   getConfig: () => Promise<AssistantConfig>;
   saveConfig: (partial: Partial<AssistantConfig>) => Promise<AssistantConfig>;
+  previewVoice?: (opts: {
+    text: string;
+    voiceProfile?: VoiceProfile;
+    speechRate?: number;
+  }) => Promise<{ ttsAudioBase64?: string; ttsMimeType?: string }>;
   hubControl?: (action: 'minimize' | 'toggleMaximize' | 'close') => Promise<void>;
   onWindowsChanged: (cb: (windows: InsightWindowRecord[]) => void) => () => void;
   onWindowDataUpdated: (cb: (win: InsightWindowRecord) => void) => () => void;

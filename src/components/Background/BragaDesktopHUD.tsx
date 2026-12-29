@@ -1,4 +1,6 @@
 import {
+  Brain,
+  Ear,
   Layers,
   LayoutGrid,
   Minus,
@@ -9,7 +11,11 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import type { ArrangeMode, AssistantConfig } from '../../types/assistant';
+import type {
+  ArrangeMode,
+  AssistantConfig,
+  SystemTelemetrySnapshot,
+} from '../../types/assistant';
 
 export type BragaCoreState = 'standby' | 'listening' | 'synthesizing' | 'speaking';
 
@@ -21,7 +27,11 @@ interface BragaDesktopHUDProps {
   config: AssistantConfig;
   isElectron: boolean;
   latestLatencyMs?: number;
+  telemetry?: SystemTelemetrySnapshot | null;
+  historyCount?: number;
   onToggleVoice: () => void;
+  onToggleWakeWord?: () => void;
+  onOpenHistory?: () => void;
   onArrangeWindows: (mode: ArrangeMode) => void;
   onToggleMute: () => void;
   onOpenSettings: () => void;
@@ -36,7 +46,11 @@ export function BragaDesktopHUD({
   config,
   isElectron,
   latestLatencyMs,
+  telemetry,
+  historyCount = 0,
   onToggleVoice,
+  onToggleWakeWord,
+  onOpenHistory,
   onArrangeWindows,
   onToggleMute,
   onOpenSettings,
@@ -98,11 +112,13 @@ export function BragaDesktopHUD({
   }, []);
 
   const uplinkLabel =
-    config.provider === 'gemini' && config.geminiApiKey.trim()
-      ? 'GEMINI NEURAL UPLINK'
-      : config.provider === 'openai' && config.openaiApiKey.trim()
-        ? 'OPENAI NEURAL UPLINK'
-        : 'LOCAL TACTICAL CORE';
+    config.provider === 'lmstudio'
+      ? 'LM STUDIO LOCAL UPLINK'
+      : config.provider === 'gemini' && config.geminiApiKey.trim()
+        ? 'GEMINI NEURAL UPLINK'
+        : config.provider === 'openai' && config.openaiApiKey.trim()
+          ? 'OPENAI NEURAL UPLINK'
+          : 'LOCAL TACTICAL CORE';
 
   const stateReadout =
     coreState === 'listening'
@@ -111,7 +127,11 @@ export function BragaDesktopHUD({
         ? 'PROCESSING DIRECTIVE'
         : coreState === 'speaking'
           ? 'AUDIO TRANSMISSION'
-          : 'ONLINE // STANDBY';
+          : config.alwaysListeningMode
+            ? 'ALWAYS LISTENING'
+            : config.wakeWordEnabled
+              ? 'STANDBY // SAY "BRAGA"'
+              : 'ONLINE // STANDBY';
 
   return (
     <div className="braga-hud-backdrop">
@@ -127,7 +147,13 @@ export function BragaDesktopHUD({
             <div className="braga-sys-sub">
               <span>{uplinkLabel}</span>
               <span className="braga-sep">//</span>
-              <span>HOTKEY: {(config.globalShortcut || 'ALT+SPACE').toUpperCase()}</span>
+              <span>
+                {config.alwaysListeningMode
+                  ? 'LISTEN: ALWAYS ON'
+                  : config.wakeWordEnabled
+                    ? 'WAKE: "BRAGA"'
+                    : `HOTKEY: ${(config.globalShortcut || 'ALT+SPACE').toUpperCase()}`}
+              </span>
               <span className="braga-sep">//</span>
               <span>VAD: {config.handsFreeVad ? 'AUTO' : 'PTT'}</span>
               {typeof latestLatencyMs === 'number' && (
@@ -142,6 +168,44 @@ export function BragaDesktopHUD({
 
         <div className="braga-telemetry-right no-drag">
           <div className="braga-hud-controls">
+            {onToggleWakeWord && (
+              <button
+                id="hub-wake-toggle-btn"
+                type="button"
+                className={`hud-action-btn ${
+                  config.alwaysListeningMode || config.wakeWordEnabled ? 'active' : ''
+                }`}
+                onClick={onToggleWakeWord}
+                title={
+                  config.alwaysListeningMode
+                    ? 'Always Listening active (no keyword needed) — click to switch to Manual'
+                    : config.wakeWordEnabled
+                      ? 'Keyword "Braga" mode active — click to switch to Always Listening'
+                      : 'Hands-free mic off — click to enable Keyword "Braga" mode'
+                }
+              >
+                <Ear size={12} />
+                {config.alwaysListeningMode
+                  ? 'LISTEN: ALWAYS'
+                  : config.wakeWordEnabled
+                    ? 'WAKE: "BRAGA"'
+                    : 'MIC: MANUAL'}
+              </button>
+            )}
+
+            {onOpenHistory && (
+              <button
+                id="hub-history-btn"
+                type="button"
+                className={`hud-action-btn ${historyCount > 0 ? 'active' : ''}`}
+                onClick={onOpenHistory}
+                title="Open Braga transcription & conversation history"
+              >
+                <Brain size={12} />
+                {historyCount > 0 ? `LOG [${historyCount}]` : 'LOG'}
+              </button>
+            )}
+
             {windowCount > 0 && (
               <>
                 <button
@@ -211,7 +275,7 @@ export function BragaDesktopHUD({
                   type="button"
                   className="hud-icon-btn"
                   onClick={() => onHubControl('minimize')}
-                  title="Minimize Braga Desktop Display"
+                  title="Minimise Braga Desktop Display"
                 >
                   <Minus size={14} />
                 </button>
@@ -234,14 +298,14 @@ export function BragaDesktopHUD({
         </div>
       </header>
 
-      {/* Side Optical Horizon Calipers */}
+      {/* Side Optical Horizon Calipers with Live PC Telemetry */}
       <div className="braga-side-rail left" aria-hidden="true">
-        <span>SYS.01</span>
+        <span>{telemetry ? `CPU.${String(telemetry.cpuUsagePercent).padStart(2, '0')}%` : 'SYS.01'}</span>
         <div className="rail-line" />
-        <span>AUDIO.RX</span>
+        <span>{telemetry ? `RAM.${String(telemetry.memUsagePercent).padStart(2, '0')}%` : 'AUDIO.RX'}</span>
       </div>
       <div className="braga-side-rail right" aria-hidden="true">
-        <span>HUD.MK4</span>
+        <span>{config.webSearchEnabled ? 'WEB.LIVE' : 'HUD.MK4'}</span>
         <div className="rail-line" />
         <span>WIN.{String(windowCount).padStart(2, '0')}</span>
       </div>
@@ -498,7 +562,13 @@ export function BragaDesktopHUD({
               fontFamily="var(--font-mono)"
               letterSpacing="1.4"
             >
-              {coreState === 'listening' ? '[ CLICK TO DISPATCH ]' : '[ CLICK CORE TO SPEAK ]'}
+              {coreState === 'listening'
+                ? '[ CLICK TO DISPATCH ]'
+                : config.alwaysListeningMode
+                  ? '[ ALWAYS LISTENING — SPEAK ANYTIME ]'
+                  : config.wakeWordEnabled
+                    ? '[ SAY "BRAGA" OR CLICK CORE ]'
+                    : '[ CLICK CORE TO SPEAK ]'}
             </text>
           </g>
         </svg>

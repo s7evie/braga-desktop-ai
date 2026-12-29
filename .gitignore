@@ -12,6 +12,8 @@ dist
 dist-electron
 dist-ssr
 release
+resources/piper/
+resources/whisper/
 .env
 .env.*
 *.local

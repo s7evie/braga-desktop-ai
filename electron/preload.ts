@@ -6,6 +6,7 @@ import type {
   InsightPayload,
   InsightWindowRecord,
   SingleWindowAction,
+  VoiceProfile,
   VoxDeskAPI,
 } from '../src/types/assistant';
 
@@ -14,6 +15,42 @@ const api: VoxDeskAPI = {
   platform: process.platform,
 
   ask: (req: AskAssistantRequest) => ipcRenderer.invoke('assistant:ask', req),
+
+  confirmPendingActions: (proposalId?: string) =>
+    ipcRenderer.invoke('assistant:confirm-actions', proposalId),
+
+  cancelPendingActions: () => ipcRenderer.invoke('assistant:cancel-actions'),
+
+  getHistory: () => ipcRenderer.invoke('assistant:get-history'),
+
+  getHistoryPath: () => ipcRenderer.invoke('assistant:get-history-path'),
+
+  revealHistoryFile: () => ipcRenderer.invoke('assistant:reveal-history-file'),
+
+  logUatEvent: (
+    category: 'window' | 'webview' | 'system' | 'error',
+    event: string,
+    details?: Record<string, unknown>
+  ) => ipcRenderer.invoke('uat:log-event', { category, event, details }),
+
+  clearHistory: () => ipcRenderer.invoke('assistant:clear-history'),
+
+  captureScreen: () => ipcRenderer.invoke('screen:capture'),
+
+  getTelemetry: () => ipcRenderer.invoke('telemetry:get'),
+
+  openExternal: (url: string) => ipcRenderer.invoke('shell:open-external', url),
+
+  resolveWebFallback: (req: {
+    failedUrl: string;
+    title?: string;
+    description?: string;
+    errorReason?: string;
+    attemptedUrls?: string[];
+  }) => ipcRenderer.invoke('web:resolve-fallback', req),
+
+  listLmStudioModels: (baseUrl?: string) =>
+    ipcRenderer.invoke('lmstudio:list-models', baseUrl),
 
   getWindows: () => ipcRenderer.invoke('windows:list'),
 
@@ -32,6 +69,12 @@ const api: VoxDeskAPI = {
 
   saveConfig: (partial: Partial<AssistantConfig>) =>
     ipcRenderer.invoke('config:save', partial),
+
+  previewVoice: (opts: {
+    text: string;
+    voiceProfile?: VoiceProfile;
+    speechRate?: number;
+  }) => ipcRenderer.invoke('voice:preview', opts),
 
   hubControl: (action: 'minimize' | 'toggleMaximize' | 'close') =>
     ipcRenderer.invoke('hub:control', action),

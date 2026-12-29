@@ -1,4 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  arrayBufferToBase64,
+  encodeMonoPcm16Wav,
+  mergeAndDownsamplePcmTo16k,
+  transcodeBlobToWavBase64,
+} from '../utils/audioWav';
 
 export interface CapturedUtterance {
   transcript: string;
@@ -56,10 +62,11 @@ function blobToBase64(blob: Blob): Promise<string> {
 
 export function useVoiceCapture({
   autoStopOnSilence = true,
-  silenceDurationMs = 1350,
+  silenceDurationMs = 950,
   onUtteranceReady,
 }: UseVoiceCaptureOptions) {
   const [isListening, setIsListening] = useState(false);
+  const [speechDetected, setSpeechDetected] = useState(false);
   const [liveTranscript, setLiveTranscript] = useState('');
   const [waveformBars, setWaveformBars] = useState<number[]>(IDLE_BARS);
   const [micError, setMicError] = useState<string | null>(null);
@@ -67,11 +74,18 @@ export function useVoiceCapture({
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const processorRef = useRef<ScriptProcessorNode | null>(null);
+  const pcmChunksRef = useRef<Float32Array[]>([]);
+  const sampleRateRef = useRef<number>(48000);
   const rafRef = useRef<number | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const chunksRef = useRef<BlobPart[]>([]);
   const transcriptRef = useRef('');
   const hasSpokenRef = useRef(false);
+  const speechActiveMsRef = useRef(0);
+  const listenStartRef = useRef<number>(0);
+  const noiseFloorRef = useRef<number>(0.008);
+  const lastTickRef = useRef<number>(0);
   const silenceStartRef = useRef<number | null>(null);
   const stoppingRef = useRef(false);
   const onUtteranceRef = useRef(onUtteranceReady);
@@ -95,6 +109,15 @@ export function useVoiceCapture({
       }
       recognitionRef.current = null;
     }
+    if (processorRef.current) {
+      try {
+        processorRef.current.onaudioprocess = null;
+        processorRef.current.disconnect();
+      } catch {
+        // Ignore
+      }
+      processorRef.current = null;
+    }
     if (mediaStreamRef.current) {
       mediaStreamRef.current.getTracks().forEach((t) => t.stop());
       mediaStreamRef.current = null;
@@ -110,6 +133,7 @@ export function useVoiceCapture({
     if (stoppingRef.current) return;
     stoppingRef.current = true;
     setIsListening(false);
+    setSpeechDetected(false);
 
     const recorder = mediaRecorderRef.current;
     if (recorder && recorder.state !== 'inactive') {
@@ -129,17 +153,34 @@ export function useVoiceCapture({
       }
 
       recorder.onstop = async () => {
-        const mime = recorder.mimeType || 'audio/webm';
-        const blob = new Blob(chunksRef.current, { type: mime });
+        const rawMime = recorder.mimeType || 'audio/webm';
+        const blob = new Blob(chunksRef.current, { type: rawMime });
         const finalTranscript = transcriptRef.current.trim();
+        const capturedPcm = pcmChunksRef.current;
+        const capturedRate = sampleRateRef.current;
+        pcmChunksRef.current = [];
         cleanupAudioResources();
 
         let audioBase64: string | undefined;
-        if (blob.size > 400) {
-          try {
-            audioBase64 = await blobToBase64(blob);
-          } catch {
-            audioBase64 = undefined;
+        let audioMimeType = rawMime.split(';')[0] || 'audio/webm';
+
+        // Prefer direct PCM -> 16kHz mono WAV encoding (100% compatible with Gemini & OpenAI)
+        const pcm16k = mergeAndDownsamplePcmTo16k(capturedPcm, capturedRate);
+        if (pcm16k.length >= 2400) {
+          const wavBuf = encodeMonoPcm16Wav(pcm16k, 16000);
+          audioBase64 = arrayBufferToBase64(wavBuf);
+          audioMimeType = 'audio/wav';
+        } else if (blob.size > 400) {
+          const wav = await transcodeBlobToWavBase64(blob);
+          if (wav) {
+            audioBase64 = wav.audioBase64;
+            audioMimeType = wav.audioMimeType;
+          } else {
+            try {
+              audioBase64 = await blobToBase64(blob);
+            } catch {
+              audioBase64 = undefined;
+            }
           }
         }
 
@@ -151,8 +192,12 @@ export function useVoiceCapture({
           onUtteranceRef.current({
             transcript: finalTranscript,
             audioBase64,
-            audioMimeType: mime,
+            audioMimeType,
           });
+        } else {
+          setMicError(
+            'No speech audio captured — speak clearly before clicking stop.'
+          );
         }
       };
 
@@ -180,7 +225,13 @@ export function useVoiceCapture({
     setLiveTranscript('');
     transcriptRef.current = '';
     chunksRef.current = [];
+    pcmChunksRef.current = [];
     hasSpokenRef.current = false;
+    setSpeechDetected(false);
+    speechActiveMsRef.current = 0;
+    listenStartRef.current = performance.now();
+    lastTickRef.current = performance.now();
+    noiseFloorRef.current = 0.008;
     silenceStartRef.current = null;
 
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -198,14 +249,35 @@ export function useVoiceCapture({
       });
       mediaStreamRef.current = stream;
 
-      // 1. Web Audio API frequency & RMS analyser for live waveform + VAD
+      // 1. Web Audio API frequency & RMS analyser for live waveform + VAD + direct PCM WAV capture
       const audioCtx = new AudioContext();
+      if (audioCtx.state === 'suspended' && typeof audioCtx.resume === 'function') {
+        await audioCtx.resume().catch(() => {});
+      }
       audioCtxRef.current = audioCtx;
+      sampleRateRef.current = audioCtx.sampleRate || 48000;
       const source = audioCtx.createMediaStreamSource(stream);
       const analyser = audioCtx.createAnalyser();
       analyser.fftSize = 128;
       analyser.smoothingTimeConstant = 0.76;
       source.connect(analyser);
+
+      if (
+        typeof audioCtx.createScriptProcessor === 'function' &&
+        typeof audioCtx.createGain === 'function'
+      ) {
+        const processor = audioCtx.createScriptProcessor(4096, 1, 1);
+        const silentGain = audioCtx.createGain();
+        silentGain.gain.value = 0.00001; // Inaudible (-100 dB) so Chromium keeps ScriptProcessor active
+        processor.onaudioprocess = (ev) => {
+          const input = ev.inputBuffer.getChannelData(0);
+          pcmChunksRef.current.push(new Float32Array(input));
+        };
+        source.connect(processor);
+        processor.connect(silentGain);
+        silentGain.connect(audioCtx.destination);
+        processorRef.current = processor;
+      }
 
       const freqData = new Uint8Array(analyser.frequencyBinCount);
       const timeData = new Uint8Array(analyser.fftSize);
@@ -223,23 +295,47 @@ export function useVoiceCapture({
         }
         setWaveformBars(bars);
 
-        // Compute RMS energy for Voice Activity Detection
+        // Compute RMS energy for adaptive Voice Activity Detection
         let sumSq = 0;
         for (let i = 0; i < timeData.length; i++) {
           const centered = (timeData[i] - 128) / 128;
           sumSq += centered * centered;
         }
         const rms = Math.sqrt(sumSq / timeData.length);
+        const now = performance.now();
+        const dt = Math.min(100, Math.max(0, now - lastTickRef.current));
+        lastTickRef.current = now;
+        const elapsedSinceStart = now - listenStartRef.current;
 
-        if (rms > 0.032) {
-          hasSpokenRef.current = true;
-          silenceStartRef.current = null;
-        } else if (autoStopOnSilence && hasSpokenRef.current) {
-          if (silenceStartRef.current === null) {
-            silenceStartRef.current = performance.now();
-          } else if (performance.now() - silenceStartRef.current >= silenceDurationMs) {
-            stopListening(false);
-            return;
+        // First 280ms: calibrate ambient noise floor & ignore mic-button click transients
+        if (elapsedSinceStart < 280) {
+          noiseFloorRef.current = noiseFloorRef.current * 0.7 + rms * 0.3;
+        } else {
+          const speechThreshold = Math.min(
+            0.045,
+            Math.max(0.01, noiseFloorRef.current * 2.2)
+          );
+
+          if (rms > speechThreshold) {
+            speechActiveMsRef.current += dt;
+            silenceStartRef.current = null;
+            if (!hasSpokenRef.current && speechActiveMsRef.current >= 120) {
+              hasSpokenRef.current = true;
+              setSpeechDetected(true);
+            }
+          } else {
+            // Gently adapt noise floor only while still waiting for user to speak
+            if (!hasSpokenRef.current) {
+              noiseFloorRef.current = noiseFloorRef.current * 0.94 + rms * 0.06;
+              speechActiveMsRef.current = Math.max(0, speechActiveMsRef.current - dt * 0.5);
+            } else if (autoStopOnSilence) {
+              if (silenceStartRef.current === null) {
+                silenceStartRef.current = now;
+              } else if (now - silenceStartRef.current >= silenceDurationMs) {
+                stopListening(false);
+                return;
+              }
+            }
           }
         }
 
@@ -276,7 +372,7 @@ export function useVoiceCapture({
           const rec = new SpeechRecCtor();
           rec.continuous = true;
           rec.interimResults = true;
-          rec.lang = 'en-US';
+          rec.lang = 'en-GB';
           rec.onresult = (event: SpeechRecognitionEventLike) => {
             let full = '';
             for (let i = 0; i < event.results.length; i++) {
@@ -325,6 +421,7 @@ export function useVoiceCapture({
 
   return {
     isListening,
+    speechDetected,
     liveTranscript,
     waveformBars,
     micError,

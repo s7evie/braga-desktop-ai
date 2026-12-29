@@ -10,6 +10,9 @@ import type {
   SingleWindowAction,
   ToolActionInstruction,
   WindowBounds,
+  WindowPositionSpec,
+  WindowResizeSpec,
+  WindowSnapZone,
 } from '../src/types/assistant';
 
 interface ManagedInsightWindow {
@@ -141,6 +144,14 @@ export class WindowManager {
         return { width: 600, height: 490 };
       case 'notes':
         return { width: 480, height: 470 };
+      case 'webcam':
+        return { width: 600, height: 480 };
+      case 'web':
+        return { width: 760, height: 560 };
+      case 'telemetry':
+        return { width: 560, height: 500 };
+      case 'timer':
+        return { width: 460, height: 420 };
     }
   }
 
@@ -194,6 +205,7 @@ export class WindowManager {
         preload: this.preloadPath,
         contextIsolation: true,
         nodeIntegration: false,
+        webviewTag: type === 'web',
       },
     });
 
@@ -306,6 +318,18 @@ export class WindowManager {
         this.notifySingleWindow(id);
         break;
       }
+      case 'toggleMaximize': {
+        const workArea = screen.getPrimaryDisplay().workArea;
+        const usableH = Math.max(460, workArea.height - 230);
+        const cur = browserWindow.getBounds();
+        const isAlreadyLarge = cur.width >= workArea.width - 60 && cur.height >= usableH - 40;
+        if (isAlreadyLarge) {
+          this.resizeWindow(id, { preset: 'medium' });
+        } else {
+          this.resizeWindow(id, { preset: 'maximize' });
+        }
+        return this.listRecords();
+      }
       case 'close':
         browserWindow.close();
         this.windows.delete(id);
@@ -314,6 +338,266 @@ export class WindowManager {
 
     this.broadcastRegistry();
     return this.listRecords();
+  }
+
+  resizeWindow(id: string, spec: WindowResizeSpec): InsightWindowRecord | null {
+    const entry = this.windows.get(id);
+    if (!entry || entry.browserWindow.isDestroyed()) return null;
+
+    const workArea = screen.getPrimaryDisplay().workArea;
+    const maxW = Math.max(480, workArea.width - 24);
+    // Keep the bottom Braga command console accessible
+    const maxH = Math.max(400, workArea.height - 210);
+    const cur = entry.browserWindow.getBounds();
+    const defaults = this.defaultSizeForType(entry.record.type);
+
+    let nextW = cur.width;
+    let nextH = cur.height;
+
+    if (spec.preset === 'maximize') {
+      nextW = maxW;
+      nextH = maxH;
+    } else if (spec.preset === 'large') {
+      nextW = Math.round(maxW * 0.78);
+      nextH = Math.round(maxH * 0.86);
+    } else if (spec.preset === 'medium') {
+      nextW = defaults.width;
+      nextH = defaults.height;
+    } else if (spec.preset === 'small') {
+      nextW = 440;
+      nextH = 340;
+    } else {
+      if (typeof spec.scale === 'number' && spec.scale > 0) {
+        const clampedScale = Math.max(0.35, Math.min(3.0, spec.scale));
+        nextW = Math.round(cur.width * clampedScale);
+        nextH = Math.round(cur.height * clampedScale);
+      }
+      if (typeof spec.width === 'number' && spec.width > 0) {
+        nextW = Math.round(spec.width);
+      }
+      if (typeof spec.height === 'number' && spec.height > 0) {
+        nextH = Math.round(spec.height);
+      }
+    }
+
+    nextW = Math.max(380, Math.min(maxW, nextW));
+    nextH = Math.max(320, Math.min(maxH, nextH));
+
+    const nextX = Math.max(
+      workArea.x + 12,
+      Math.min(cur.x, workArea.x + workArea.width - nextW - 12)
+    );
+    const nextY = Math.max(
+      workArea.y + 56,
+      Math.min(cur.y, workArea.y + workArea.height - nextH - 12)
+    );
+
+    const bounds: WindowBounds = { x: nextX, y: nextY, width: nextW, height: nextH };
+    if (entry.browserWindow.isMinimized()) entry.browserWindow.restore();
+    entry.browserWindow.setBounds(bounds, true);
+    entry.browserWindow.show();
+    entry.browserWindow.focus();
+
+    entry.record = {
+      ...entry.record,
+      minimized: false,
+      bounds,
+      updatedAt: Date.now(),
+    };
+    this.notifySingleWindow(id);
+    this.broadcastRegistry();
+    return entry.record;
+  }
+
+  private resolveTargetWorkArea(
+    currentBounds: WindowBounds,
+    displayTarget?: WindowPositionSpec['display']
+  ): { workArea: Electron.Rectangle; isPrimary: boolean } {
+    const primary = screen.getPrimaryDisplay();
+    const allDisplays =
+      typeof screen.getAllDisplays === 'function'
+        ? screen.getAllDisplays()
+        : [primary];
+
+    if (allDisplays.length <= 1 || !displayTarget) {
+      // Keep the window on its current display if no target display was requested
+      if (!displayTarget && allDisplays.length > 1) {
+        const cx = currentBounds.x + currentBounds.width / 2;
+        const cy = currentBounds.y + currentBounds.height / 2;
+        const hosting = allDisplays.find(
+          (d) =>
+            cx >= d.workArea.x &&
+            cx <= d.workArea.x + d.workArea.width &&
+            cy >= d.workArea.y &&
+            cy <= d.workArea.y + d.workArea.height
+        );
+        if (hosting) {
+          return {
+            workArea: hosting.workArea,
+            isPrimary: hosting.id === primary.id,
+          };
+        }
+      }
+      return { workArea: primary.workArea, isPrimary: true };
+    }
+
+    if (displayTarget === 'primary') {
+      return { workArea: primary.workArea, isPrimary: true };
+    }
+
+    if (typeof displayTarget === 'number') {
+      const idx = Math.max(0, Math.min(allDisplays.length - 1, displayTarget - 1));
+      const chosen = allDisplays[idx];
+      return { workArea: chosen.workArea, isPrimary: chosen.id === primary.id };
+    }
+
+    // 'next' or 'previous' display
+    const cx = currentBounds.x + currentBounds.width / 2;
+    const cy = currentBounds.y + currentBounds.height / 2;
+    const curIdx = Math.max(
+      0,
+      allDisplays.findIndex(
+        (d) =>
+          cx >= d.workArea.x &&
+          cx <= d.workArea.x + d.workArea.width &&
+          cy >= d.workArea.y &&
+          cy <= d.workArea.y + d.workArea.height
+      )
+    );
+    const delta = displayTarget === 'previous' ? -1 : 1;
+    const nextIdx = (curIdx + delta + allDisplays.length) % allDisplays.length;
+    const nextDisp = allDisplays[nextIdx];
+    return { workArea: nextDisp.workArea, isPrimary: nextDisp.id === primary.id };
+  }
+
+  private computeSnapBounds(
+    zone: WindowSnapZone,
+    workArea: Electron.Rectangle,
+    isPrimary: boolean,
+    currentBounds: WindowBounds
+  ): WindowBounds {
+    const gap = 12;
+    const topMargin = isPrimary ? 56 : gap;
+    const bottomReserve = isPrimary ? 198 : gap;
+    const left = workArea.x + gap;
+    const top = workArea.y + topMargin;
+    const usableW = Math.max(480, workArea.width - gap * 2);
+    const usableH = Math.max(360, workArea.height - topMargin - bottomReserve);
+    const halfW = Math.floor((usableW - gap) / 2);
+    const halfH = Math.floor((usableH - gap) / 2);
+    const thirdW = Math.floor((usableW - gap * 2) / 3);
+    const twoThirdW = usableW - thirdW - gap;
+    const pipW = Math.min(440, Math.round(usableW * 0.28));
+    const pipH = Math.min(290, Math.round(usableH * 0.36));
+
+    switch (zone) {
+      case 'left-half':
+        return { x: left, y: top, width: halfW, height: usableH };
+      case 'right-half':
+        return { x: left + halfW + gap, y: top, width: halfW, height: usableH };
+      case 'top-half':
+        return { x: left, y: top, width: usableW, height: halfH };
+      case 'bottom-half':
+        return { x: left, y: top + halfH + gap, width: usableW, height: halfH };
+      case 'top-left':
+        return { x: left, y: top, width: halfW, height: halfH };
+      case 'top-right':
+        return { x: left + halfW + gap, y: top, width: halfW, height: halfH };
+      case 'bottom-left':
+        return { x: left, y: top + halfH + gap, width: halfW, height: halfH };
+      case 'bottom-right':
+        return { x: left + halfW + gap, y: top + halfH + gap, width: halfW, height: halfH };
+      case 'left-third':
+        return { x: left, y: top, width: thirdW, height: usableH };
+      case 'centre-third':
+        return { x: left + thirdW + gap, y: top, width: thirdW, height: usableH };
+      case 'right-third':
+        return { x: left + (thirdW + gap) * 2, y: top, width: thirdW, height: usableH };
+      case 'left-two-thirds':
+        return { x: left, y: top, width: twoThirdW, height: usableH };
+      case 'right-two-thirds':
+        return { x: left + thirdW + gap, y: top, width: twoThirdW, height: usableH };
+      case 'maximize':
+        return { x: left, y: top, width: usableW, height: usableH };
+      case 'pip-top-right':
+        return { x: left + usableW - pipW, y: top, width: pipW, height: pipH };
+      case 'pip-bottom-right':
+        return {
+          x: left + usableW - pipW,
+          y: top + usableH - pipH,
+          width: pipW,
+          height: pipH,
+        };
+      case 'pip-top-left':
+        return { x: left, y: top, width: pipW, height: pipH };
+      case 'pip-bottom-left':
+        return { x: left, y: top + usableH - pipH, width: pipW, height: pipH };
+      case 'centre': {
+        const w = Math.min(usableW, Math.max(420, currentBounds.width));
+        const h = Math.min(usableH, Math.max(340, currentBounds.height));
+        return {
+          x: left + Math.floor((usableW - w) / 2),
+          y: top + Math.floor((usableH - h) / 2),
+          width: w,
+          height: h,
+        };
+      }
+    }
+  }
+
+  positionWindow(id: string, spec: WindowPositionSpec): InsightWindowRecord | null {
+    const entry = this.windows.get(id);
+    if (!entry || entry.browserWindow.isDestroyed()) return null;
+
+    const cur = entry.browserWindow.getBounds();
+    const { workArea, isPrimary } = this.resolveTargetWorkArea(cur, spec.display);
+
+    let bounds: WindowBounds;
+    if (spec.zone) {
+      bounds = this.computeSnapBounds(spec.zone, workArea, isPrimary, cur);
+    } else if (spec.display) {
+      // Moving to another monitor without explicit zone: centre cleanly on target display
+      bounds = this.computeSnapBounds('centre', workArea, isPrimary, cur);
+    } else {
+      const dx = spec.nudgeX ?? 0;
+      const dy = spec.nudgeY ?? 0;
+      const minX = workArea.x + 12;
+      const maxX = Math.max(minX, workArea.x + workArea.width - cur.width - 12);
+      const minY = workArea.y + (isPrimary ? 56 : 12);
+      const maxY = Math.max(minY, workArea.y + workArea.height - cur.height - 12);
+      bounds = {
+        x: Math.max(minX, Math.min(maxX, cur.x + dx)),
+        y: Math.max(minY, Math.min(maxY, cur.y + dy)),
+        width: cur.width,
+        height: cur.height,
+      };
+    }
+
+    const nextPinned =
+      typeof spec.pinned === 'boolean'
+        ? spec.pinned
+        : spec.zone?.startsWith('pip-')
+          ? true
+          : entry.record.pinned;
+
+    if (entry.browserWindow.isMinimized()) entry.browserWindow.restore();
+    if (nextPinned !== entry.record.pinned) {
+      entry.browserWindow.setAlwaysOnTop(nextPinned, 'floating');
+    }
+    entry.browserWindow.setBounds(bounds, true);
+    entry.browserWindow.show();
+    entry.browserWindow.focus();
+
+    entry.record = {
+      ...entry.record,
+      pinned: nextPinned,
+      minimized: false,
+      bounds,
+      updatedAt: Date.now(),
+    };
+    this.notifySingleWindow(id);
+    this.broadcastRegistry();
+    return entry.record;
   }
 
   arrangeWindows(mode: ArrangeMode): InsightWindowRecord[] {
@@ -339,9 +623,99 @@ export class WindowManager {
       return this.listRecords();
     }
 
+    if (mode === 'swap') {
+      const visible = entries.filter((e) => !e.record.minimized);
+      if (visible.length >= 2) {
+        const a = visible[visible.length - 2];
+        const b = visible[visible.length - 1];
+        const boundsA = a.browserWindow.getBounds();
+        const boundsB = b.browserWindow.getBounds();
+        a.browserWindow.setBounds(boundsB, true);
+        b.browserWindow.setBounds(boundsA, true);
+        a.record = { ...a.record, bounds: boundsB, updatedAt: Date.now() };
+        b.record = { ...b.record, bounds: boundsA, updatedAt: Date.now() };
+        this.broadcastRegistry();
+      }
+      return this.listRecords();
+    }
+
     const workArea = screen.getPrimaryDisplay().workArea;
     const gap = 16;
-    const usableHeight = Math.max(420, Math.round(workArea.height * 0.78));
+    const topMargin = 56;
+    const usableHeight = Math.max(400, workArea.height - topMargin - 198);
+
+    if (mode === 'sideBySide' && entries.length > 0) {
+      const count = entries.length;
+      const cellW = Math.max(360, Math.floor((workArea.width - gap * (count + 1)) / count));
+      entries.forEach((entry, idx) => {
+        if (entry.browserWindow.isMinimized()) entry.browserWindow.restore();
+        const bounds: WindowBounds = {
+          x: workArea.x + gap + idx * (cellW + gap),
+          y: workArea.y + topMargin,
+          width: cellW,
+          height: usableHeight,
+        };
+        entry.browserWindow.setBounds(bounds, true);
+        entry.browserWindow.show();
+        entry.record = { ...entry.record, minimized: false, bounds };
+      });
+      this.broadcastRegistry();
+      return this.listRecords();
+    }
+
+    if (mode === 'topBottom' && entries.length > 0) {
+      const count = entries.length;
+      const cellH = Math.max(260, Math.floor((usableHeight - gap * (count - 1)) / count));
+      entries.forEach((entry, idx) => {
+        if (entry.browserWindow.isMinimized()) entry.browserWindow.restore();
+        const bounds: WindowBounds = {
+          x: workArea.x + gap,
+          y: workArea.y + topMargin + idx * (cellH + gap),
+          width: Math.max(480, workArea.width - gap * 2),
+          height: cellH,
+        };
+        entry.browserWindow.setBounds(bounds, true);
+        entry.browserWindow.show();
+        entry.record = { ...entry.record, minimized: false, bounds };
+      });
+      this.broadcastRegistry();
+      return this.listRecords();
+    }
+
+    if (mode === 'focusLeft' && entries.length > 0) {
+      const totalW = workArea.width - gap * 2;
+      if (entries.length === 1) {
+        this.positionWindow(entries[0].record.id, { zone: 'left-two-thirds' });
+        return this.listRecords();
+      }
+      const primaryW = Math.floor((totalW - gap) * 0.62);
+      const sideW = totalW - primaryW - gap;
+      const sideCount = entries.length - 1;
+      const sideH = Math.max(240, Math.floor((usableHeight - gap * (sideCount - 1)) / sideCount));
+
+      entries.forEach((entry, idx) => {
+        if (entry.browserWindow.isMinimized()) entry.browserWindow.restore();
+        const bounds: WindowBounds =
+          idx === 0
+            ? {
+                x: workArea.x + gap,
+                y: workArea.y + topMargin,
+                width: primaryW,
+                height: usableHeight,
+              }
+            : {
+                x: workArea.x + gap + primaryW + gap,
+                y: workArea.y + topMargin + (idx - 1) * (sideH + gap),
+                width: sideW,
+                height: sideH,
+              };
+        entry.browserWindow.setBounds(bounds, true);
+        entry.browserWindow.show();
+        entry.record = { ...entry.record, minimized: false, bounds };
+      });
+      this.broadcastRegistry();
+      return this.listRecords();
+    }
 
     if (mode === 'cascade') {
       entries.forEach((entry, idx) => {
@@ -397,7 +771,7 @@ export class WindowManager {
       if (act.action === 'spawn_window' && act.windowType) {
         const created = this.spawnWindow(
           act.windowType,
-          act.title || `VoxDesk ${act.windowType}`,
+          act.title || `Braga ${act.windowType}`,
           act.payload
         );
         affectedIds.push(created.id);
@@ -408,6 +782,12 @@ export class WindowManager {
       } else if (act.action === 'close_window' && act.windowId) {
         this.performWindowAction('close', act.windowId);
         affectedIds.push(act.windowId);
+      } else if (act.action === 'resize_window' && act.windowId && act.resize) {
+        const resized = this.resizeWindow(act.windowId, act.resize);
+        if (resized) affectedIds.push(resized.id);
+      } else if (act.action === 'position_window' && act.windowId && act.position) {
+        const moved = this.positionWindow(act.windowId, act.position);
+        if (moved) affectedIds.push(moved.id);
       } else if (act.action === 'arrange_windows' && act.arrangeMode) {
         this.arrangeWindows(act.arrangeMode);
       }

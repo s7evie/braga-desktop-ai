@@ -118,7 +118,7 @@ export function NotesWindowView({ payload, onSave }: NotesWindowViewProps) {
           setDraftOverride({ source: sourceBody, value: e.target.value })
         }
         onBlur={commitBody}
-        placeholder="Jot notes here or ask VoxDesk to append insights…"
+        placeholder="Jot notes here or ask Braga to append insights…"
       />
     </div>
   );

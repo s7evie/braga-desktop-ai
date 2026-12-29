@@ -1,4 +1,4 @@
-import { MessageSquarePlus, Minus, Pin, Send, X } from 'lucide-react';
+import { Maximize2, MessageSquarePlus, Minus, Pin, Send, X } from 'lucide-react';
 import { useRef, useState } from 'react';
 import type {
   InsightPayload,
@@ -9,6 +9,10 @@ import { ChartWindowView } from './ChartWindowView';
 import { CodeWindowView } from './CodeWindowView';
 import { NotesWindowView } from './NotesWindowView';
 import { ResearchWindowView } from './ResearchWindowView';
+import { TelemetryWindowView } from './TelemetryWindowView';
+import { TimerWindowView } from './TimerWindowView';
+import { WebcamWindowView } from './WebcamWindowView';
+import { WebWindowView } from './WebWindowView';
 
 interface InsightWindowShellProps {
   record: InsightWindowRecord;
@@ -17,6 +21,8 @@ interface InsightWindowShellProps {
   onAction: (action: SingleWindowAction, id: string) => void;
   onUpdatePayload: (id: string, payload: InsightPayload) => void;
   onAskFollowUp?: (prompt: string, windowId: string) => void;
+  onAskWithImage?: (prompt: string, imageBase64: string, windowId: string) => void;
+  onTimerCompleted?: (label: string) => void;
 }
 
 export function InsightWindowShell({
@@ -26,6 +32,8 @@ export function InsightWindowShell({
   onAction,
   onUpdatePayload,
   onAskFollowUp,
+  onAskWithImage,
+  onTimerCompleted,
 }: InsightWindowShellProps) {
   const [followUpOpen, setFollowUpOpen] = useState(false);
   const [followUpText, setFollowUpText] = useState('');
@@ -148,8 +156,16 @@ export function InsightWindowShell({
           <button
             type="button"
             className="icon-btn"
+            onClick={() => onAction('toggleMaximize', record.id)}
+            title="Maximise or restore window"
+          >
+            <Maximize2 size={12} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
             onClick={() => onAction('minimize', record.id)}
-            title="Minimize window"
+            title="Minimise window"
           >
             <Minus size={14} />
           </button>
@@ -202,6 +218,43 @@ export function InsightWindowShell({
           <NotesWindowView
             payload={record.payload}
             onSave={(next) => onUpdatePayload(record.id, next)}
+          />
+        )}
+        {record.payload.kind === 'webcam' && (
+          <WebcamWindowView
+            payload={record.payload}
+            onAnalyseFrame={
+              onAskWithImage
+                ? (imageBase64, prompt) =>
+                    onAskWithImage(prompt, imageBase64, record.id)
+                : undefined
+            }
+          />
+        )}
+        {record.payload.kind === 'web' && (
+          <WebWindowView
+            title={record.title}
+            payload={record.payload}
+            onUpdateUrl={(nextUrl) =>
+              onUpdatePayload(record.id, {
+                kind: 'web',
+                url: nextUrl,
+                description:
+                  record.payload.kind === 'web'
+                    ? record.payload.description
+                    : undefined,
+              })
+            }
+          />
+        )}
+        {record.payload.kind === 'telemetry' && (
+          <TelemetryWindowView payload={record.payload} />
+        )}
+        {record.payload.kind === 'timer' && (
+          <TimerWindowView
+            payload={record.payload}
+            onSave={(next) => onUpdatePayload(record.id, next)}
+            onTimerCompleted={onTimerCompleted}
           />
         )}
       </div>

@@ -51,16 +51,28 @@ export function useSpeechOutput() {
         }
       }
 
-      // 2. Fallback to OS / Windows SAPI / Chromium neural voices
+      // 2. Fallback to OS / Windows SAPI / Chromium UK English voices
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         try {
           const utterance = new SpeechSynthesisUtterance(text);
+          utterance.lang = 'en-GB';
           utterance.rate = Math.min(1.5, Math.max(0.75, options?.rate ?? 1.0));
 
           const voices = window.speechSynthesis.getVoices();
           const preferred =
-            voices.find((v) => /Aria|Jenny|Guy|Natural/i.test(v.name) && v.lang.startsWith('en')) ||
-            voices.find((v) => /Google US English|Microsoft/i.test(v.name) && v.lang.startsWith('en')) ||
+            voices.find(
+              (v) =>
+                /Fiona|Alba|Scottish|Ryan|Sonia|Libby|Thomas|George|Hazel|Susan/i.test(
+                  v.name
+                ) && /en[-_]GB/i.test(v.lang)
+            ) ||
+            voices.find(
+              (v) =>
+                /Google UK English|Natural/i.test(v.name) &&
+                /en[-_]GB/i.test(v.lang)
+            ) ||
+            voices.find((v) => /en[-_]GB/i.test(v.lang)) ||
+            voices.find((v) => /Natural|Ryan|Sonia|Libby/i.test(v.name) && v.lang.startsWith('en')) ||
             voices.find((v) => v.lang.startsWith('en'));
 
           if (preferred) {

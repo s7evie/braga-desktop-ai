@@ -10,7 +10,7 @@
 - **Global Windows Voice Summon (`Alt+Space`):** Activate Braga's voice uplink from anywhere on Windows or click the central Braga reactor core directly.
 - **Live Audio Telemetry & Voice Activity Detection (VAD):** Real-time 28-bar Web Audio spectrum analyser with optional hands-free silence detection (`1.35s` trailing silence auto-dispatch).
 - **Cloud AI Multi-Window Tool Calling:**
-  - **Google Gemini (`gemini-2.5-flash`):** Sends captured voice audio directly in a single multimodal round-trip and receives structured multi-window spawn/update actions.
+  - **Google Gemini (`gemini-3.5-flash-lite`):** Sends captured voice audio directly in a single multimodal round-trip and receives structured multi-window spawn/update actions.
   - **OpenAI (`whisper-1` + `gpt-4o-mini` / `gpt-4o` + `tts-1`):** High-accuracy transcription, structured multi-window JSON orchestration, and neural TTS voice output.
   - **Zero-Key Offline Demo Engine:** Runs immediately out of the box so you can test spawning, updating, pinning, and tiling multiple windows before adding an API key.
 - **Specialized Floating Windows:**
