@@ -10,6 +10,180 @@ export interface SingleImageResolution {
   source: string;
 }
 
+const DESKTOP_BROWSER_SITE_PATTERNS: RegExp[] = [
+  /^https?:\/\/(?:www\.)?bbc\.co\.uk\/iplayer(?:\b|\/|$)/i,
+  /^https?:\/\/(?:www\.)?(?:netflix|disneyplus|primevideo|nowtv|channel4|itv)\.com\b/i,
+  /^https?:\/\/(?:www\.)?amazon\.co\.uk\/gp\/video\b/i,
+  /^https?:\/\/(?:www\.)?sky\.com\/watch\b/i,
+  /^https?:\/\/(?:mail|calendar|drive|docs)\.google\.com\b/i,
+  /^https?:\/\/outlook\.(?:live|office|office365)\.com\b/i,
+  /^https?:\/\/open\.spotify\.com\b/i,
+];
+
+/**
+ * Hybrid browsing rule: returns true for signed-in account portals and DRM streaming sites
+ * (BBC iPlayer, Netflix, Gmail, Outlook, Calendar, etc.) so Braga opens them in the user's
+ * signed-in desktop browser (Chrome/Edge) instead of an isolated Electron webview.
+ */
+export function shouldOpenInDesktopBrowser(rawUrl: string): boolean {
+  const clean = rawUrl.trim();
+  if (!clean) return false;
+  return DESKTOP_BROWSER_SITE_PATTERNS.some((re) => re.test(clean));
+}
+
+/**
+ * Resolves a real, verified BBC iPlayer programme/episode URL from BBC iPlayer's public search page
+ * so Chrome opens the exact show instead of a guessed PID or the bare homepage.
+ * Falls back cleanly to `https://www.bbc.co.uk/iplayer/search?q=<query>` if no confident match is found.
+ */
+export async function resolveIplayerShowUrl(
+  query: string,
+  timeoutMs = 4000
+): Promise<{ url: string; matchedSlug?: string }> {
+  const cleanQuery = query.trim();
+  const fallbackUrl = `https://www.bbc.co.uk/iplayer/search?q=${encodeURIComponent(cleanQuery)}`;
+  if (!cleanQuery) return { url: 'https://www.bbc.co.uk/iplayer' };
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(fallbackUrl, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': DESKTOP_CHROME_UA,
+        'Accept-Language': 'en-GB,en;q=0.9',
+      },
+    });
+    if (!res.ok) return { url: fallbackUrl };
+    const html = await res.text();
+    const rawMatches = [
+      ...html.matchAll(/\/iplayer\/(episodes?)\/([a-z0-9]{6,12})\/([a-z0-9-]+)/gi),
+    ];
+    const seen = new Set<string>();
+    const queryWords = cleanQuery
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]+/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 2 && !/^(the|and|for|of|in|on|to|a|an)$/.test(w));
+    const querySlug = queryWords.join('-');
+
+    let bestPath: string | null = null;
+    let bestSlug: string | undefined;
+    let bestScore = 0;
+
+    for (const m of rawMatches) {
+      const fullPath = m[0];
+      if (seen.has(fullPath)) continue;
+      seen.add(fullPath);
+
+      const kind = m[1].toLowerCase(); // 'episodes' (series page) or 'episode'
+      const slug = m[3].toLowerCase();
+      const slugWords = slug.split('-').filter(Boolean);
+
+      let score = 0;
+      if (slug === querySlug) {
+        score += 120;
+      } else if (querySlug && slug.startsWith(`${querySlug}-`)) {
+        score += 85;
+      } else if (queryWords.length > 0 && slugWords[0] === queryWords[0]) {
+        score += 65;
+      }
+
+      const wordHits = queryWords.filter((w) => slugWords.includes(w)).length;
+      if (wordHits === 0) continue;
+      // For multi-word queries, require at least half of the meaningful words to match (prevents "See You At The Top" matching "Top Gear")
+      if (queryWords.length >= 2 && wordHits < Math.ceil(queryWords.length / 2)) {
+        continue;
+      }
+      score += wordHits * 25;
+      if (kind === 'episodes') score += 20;
+      // Penalise long unrelated news clip slugs that merely mention one word in passing
+      const extraWords = Math.max(0, slugWords.length - queryWords.length);
+      score -= extraWords * 7;
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestPath = fullPath;
+        bestSlug = slug;
+      }
+    }
+
+    if (bestPath && bestScore >= 45) {
+      return {
+        url: `https://www.bbc.co.uk${bestPath}`,
+        matchedSlug: bestSlug,
+      };
+    }
+
+    // If a multi-word title (e.g. "Strike the rolling grave") didn't match as a full slug,
+    // retry cleanly with the primary series title (first distinctive word >= 5 chars, never generic stop-words)
+    const GENERIC_RETRY_WORDS = new Set([
+      'watch', 'about', 'there', 'where', 'which', 'their', 'first', 'second', 'third',
+      'episode', 'series', 'movie', 'video', 'films', 'iplayer', 'homepage', 'search',
+      'please', 'could', 'would', 'should', 'other', 'story', 'front', 'right', 'latest',
+    ]);
+    if (
+      queryWords.length >= 2 &&
+      queryWords[0].length >= 5 &&
+      !GENERIC_RETRY_WORDS.has(queryWords[0])
+    ) {
+      const retry = await resolveIplayerShowUrl(queryWords[0], Math.min(timeoutMs, 2500));
+      if (retry.matchedSlug) {
+        return retry;
+      }
+    }
+    return { url: fallbackUrl };
+  } catch {
+    return { url: fallbackUrl };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Resolves a specific episode URL (e.g. Episode 1, Episode 2) directly from a BBC iPlayer series page.
+ */
+export async function resolveIplayerEpisodeUrl(
+  seriesUrl: string,
+  episodeNumber: number,
+  timeoutMs = 4000
+): Promise<string | null> {
+  if (!Number.isFinite(episodeNumber) || episodeNumber < 1) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(seriesUrl, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': DESKTOP_CHROME_UA,
+        'Accept-Language': 'en-GB,en;q=0.9',
+      },
+    });
+    if (!res.ok) return null;
+    const html = await res.text();
+    const matches = [
+      ...html.matchAll(/\/iplayer\/episode\/([a-z0-9]{6,12})\/([a-z0-9-]+)/gi),
+    ];
+    const unique: Array<{ path: string; slug: string }> = [];
+    const seen = new Set<string>();
+    for (const m of matches) {
+      if (seen.has(m[0])) continue;
+      seen.add(m[0]);
+      unique.push({ path: m[0], slug: m[2].toLowerCase() });
+    }
+    if (unique.length === 0) return null;
+
+    const epPattern = new RegExp(`(?:^|-)episode-${episodeNumber}(?:$|-)|-${episodeNumber}$`, 'i');
+    const exact = unique.find((u) => epPattern.test(u.slug));
+    const chosen = exact || unique[Math.min(episodeNumber - 1, unique.length - 1)];
+    return chosen ? `https://www.bbc.co.uk${chosen.path}` : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Cleans up web URLs before rendering — strips raw JSON API params (e.g. DuckDuckGo `&o=json`)
  * and converts blocked Google search URLs to DuckDuckGo.
@@ -266,9 +440,9 @@ export function buildCandidateAlternatives(req: WebFallbackRequest): string[] {
     )
   ) {
     candidates.push(
-      'https://www.bbc.co.uk/news/business/market-data',
       'https://www.google.com/finance/markets/indexes',
       'https://www.msn.com/en-gb/money/markets',
+      'https://www.bbc.co.uk/news/business',
       'https://finance.yahoo.com/markets/world-indices/'
     );
   } else if (/\b(weather|forecast|met office|temperature|rain)\b/.test(context)) {

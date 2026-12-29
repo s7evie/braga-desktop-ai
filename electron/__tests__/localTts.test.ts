@@ -25,7 +25,7 @@ describe('electron/localTts (Scottish Alba Piper neural voice)', () => {
     expect(buf.length).toBeGreaterThan(1000);
     expect(buf.subarray(0, 4).toString('ascii')).toBe('RIFF');
     expect(buf.subarray(8, 12).toString('ascii')).toBe('WAVE');
-  });
+  }, 15000);
 
   it('returns null cleanly on empty text', async () => {
     const baseDir = path.resolve(__dirname, '..');

@@ -243,8 +243,20 @@ export function InsightWindowShell({
                   record.payload.kind === 'web'
                     ? record.payload.description
                     : undefined,
+                previousUrl:
+                  record.payload.kind === 'web' ? record.payload.url : undefined,
               })
             }
+            onUpdatePageMeta={({ pageTitle, pageLinks, navLinks, pageTextExcerpt }) => {
+              if (record.payload.kind !== 'web') return;
+              onUpdatePayload(record.id, {
+                ...record.payload,
+                pageTitle: pageTitle || record.payload.pageTitle,
+                pageLinks,
+                navLinks: navLinks ?? record.payload.navLinks,
+                pageTextExcerpt: pageTextExcerpt || record.payload.pageTextExcerpt,
+              });
+            }}
           />
         )}
         {record.payload.kind === 'telemetry' && (

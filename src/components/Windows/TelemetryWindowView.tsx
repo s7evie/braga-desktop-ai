@@ -108,6 +108,59 @@ export function TelemetryWindowView({ payload }: TelemetryWindowViewProps) {
         </svg>
       </div>
 
+      {snapshot.gpu && (
+        <div className="telemetry-card">
+          <div className="telemetry-card-title">
+            GPU // {snapshot.gpu.name}
+          </div>
+          <div className="kpi-strip" style={{ marginBottom: 6 }}>
+            <div className="kpi-block">
+              <div className="kpi-label">GPU TEMP</div>
+              <div className="kpi-value">{snapshot.gpu.tempC}°C</div>
+              <div className="kpi-delta">
+                Load {snapshot.gpu.utilPercent}%
+                {typeof snapshot.gpu.powerW === 'number'
+                  ? ` · ${snapshot.gpu.powerW}W`
+                  : ''}
+              </div>
+            </div>
+            <div className="kpi-block">
+              <div className="kpi-label">VRAM</div>
+              <div className="kpi-value">
+                {snapshot.gpu.memUsedGb} / {snapshot.gpu.memTotalGb} GB
+              </div>
+              <div className="kpi-delta">
+                {Math.round(
+                  (snapshot.gpu.memUsedGb / Math.max(0.1, snapshot.gpu.memTotalGb)) * 100
+                )}
+                % allocated
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {snapshot.topProcesses && snapshot.topProcesses.length > 0 && (
+        <div className="telemetry-card">
+          <div className="telemetry-card-title">TOP MEMORY PROCESSES</div>
+          <ul className="telemetry-net-list">
+            {snapshot.topProcesses.slice(0, 5).map((proc) => (
+              <li
+                key={proc.name}
+                style={{ display: 'flex', justifyContent: 'space-between' }}
+              >
+                <span>{proc.name}</span>
+                <span>
+                  {proc.memMb >= 1024
+                    ? `${(proc.memMb / 1024).toFixed(1)} GB`
+                    : `${proc.memMb} MB`}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {snapshot.drives.length > 0 && (
         <div className="telemetry-card">
           <div className="telemetry-card-title">

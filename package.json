@@ -17,6 +17,8 @@
     "lint": "oxlint",
     "test": "vitest run",
     "test:watch": "vitest",
+    "eval:build": "esbuild scripts/liveEvalSuite.ts --bundle --platform=node --format=cjs --outfile=dist-electron/liveEval.cjs",
+    "eval:live": "npm run eval:build && node dist-electron/liveEval.cjs",
     "preview": "vite preview"
   },
   "build": {

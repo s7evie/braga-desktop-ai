@@ -374,7 +374,7 @@ function createBrowserPreviewBridge(): VoxDeskAPI {
           const affectedWindowIds = applyActions(prop.actions);
           return {
             transcript: req.text,
-            spokenReply: `Done, Stevie. ${prop.descriptions[0]}.`,
+            spokenReply: `Done. ${prop.descriptions[0]}.`,
             windows: [...windows],
             affectedWindowIds,
             providerUsed: config.provider,
@@ -386,7 +386,7 @@ function createBrowserPreviewBridge(): VoxDeskAPI {
           pendingProposal = null;
           return {
             transcript: req.text,
-            spokenReply: 'Cancelled, Stevie.',
+            spokenReply: 'Cancelled.',
             windows: [...windows],
             affectedWindowIds: [],
             providerUsed: config.provider,
@@ -450,7 +450,7 @@ function createBrowserPreviewBridge(): VoxDeskAPI {
         pendingProposal = proposal;
         return {
           transcript: result.transcript,
-          spokenReply: `Ready to ${descriptions[0].toLowerCase()} — shall I go ahead, Stevie?`,
+          spokenReply: `Ready to ${descriptions[0].toLowerCase()} — shall I go ahead?`,
           windows: [...windows],
           affectedWindowIds: [],
           providerUsed: result.providerUsed,
@@ -508,7 +508,7 @@ function createBrowserPreviewBridge(): VoxDeskAPI {
       if (!prop || (proposalId && prop.id !== proposalId)) {
         return {
           transcript: '',
-          spokenReply: 'No pending actions to confirm, Stevie.',
+          spokenReply: 'No pending actions to confirm.',
           windows: [...windows],
           affectedWindowIds: [],
           providerUsed: config.provider,
@@ -520,7 +520,7 @@ function createBrowserPreviewBridge(): VoxDeskAPI {
       const affectedWindowIds = applyActions(prop.actions);
       return {
         transcript: prop.transcript,
-        spokenReply: `Done, Stevie. ${prop.descriptions[0]}.`,
+        spokenReply: `Done. ${prop.descriptions[0]}.`,
         windows: [...windows],
         affectedWindowIds,
         providerUsed: config.provider,

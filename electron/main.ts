@@ -30,6 +30,10 @@ import type {
   ToolActionInstruction,
   VoiceProfile,
 } from '../src/types/assistant';
+import {
+  type DismissedOverlayResult,
+  WEBVIEW_POPUP_CLEANER_SCRIPT,
+} from '../src/utils/webPopupCleaner';
 import { loadConfig, saveConfig } from './configStore';
 import {
   appendTranscriptEntry,
@@ -43,14 +47,22 @@ import {
   stopWhisperServer,
   transcribeWithWhisper,
 } from './localStt';
+import { tryHandleLiveToolQuery } from './liveTools';
 import { synthesizeWithPiper } from './localTts';
 import { capturePrimaryScreen } from './screenCapture';
-import { executeSafeSystemCommand, isSafeHttpUrl } from './systemControl';
+import {
+  executeSafeSystemCommand,
+  isSafeHttpUrl,
+  readClipboardSafe,
+} from './systemControl';
 import { collectSystemTelemetry } from './systemTelemetry';
 import {
   DESKTOP_CHROME_UA,
+  resolveIplayerEpisodeUrl,
+  resolveIplayerShowUrl,
   resolveSingleImageUrl,
   resolveWorkingWebUrl,
+  shouldOpenInDesktopBrowser,
   verifyOrResolveWebUrl,
 } from './webResolver';
 import { WindowManager } from './windowManager';
@@ -63,6 +75,21 @@ let tray: Tray | null = null;
 let registeredShortcut: string | null = null;
 let conversationHistory: ConversationTurn[] = [];
 let pendingProposal: PendingActionProposal | null = null;
+let lastDesktopPortal: 'iplayer' | 'netflix' | 'disney' | 'prime' | 'channel4' | 'itv' | null =
+  null;
+let lastDesktopUrl: string | null = null;
+
+function detectStreamingPortal(
+  url: string
+): 'iplayer' | 'netflix' | 'disney' | 'prime' | 'channel4' | 'itv' | null {
+  if (/bbc\.co\.uk\/iplayer/i.test(url)) return 'iplayer';
+  if (/netflix\.com/i.test(url)) return 'netflix';
+  if (/disneyplus\.com/i.test(url)) return 'disney';
+  if (/primevideo\.com|amazon\.co\.uk\/gp\/video/i.test(url)) return 'prime';
+  if (/channel4\.com/i.test(url)) return 'channel4';
+  if (/itv\.com/i.test(url)) return 'itv';
+  return null;
+}
 
 function createProceduralTrayIcon(): Electron.NativeImage {
   // Generate a crisp 16x16 RGBA black-and-crimson Braga core reticle icon
@@ -223,8 +250,13 @@ async function attachLocalTtsIfNeeded(
 }
 
 async function enactToolActions(
-  actions: ToolActionInstruction[]
-): Promise<{ affectedWindowIds: string[]; systemCommandResults: string[] }> {
+  actions: ToolActionInstruction[],
+  opts?: { wantsNewTab?: boolean }
+): Promise<{
+  affectedWindowIds: string[];
+  systemCommandResults: string[];
+  updatedConfig?: AssistantConfig;
+}> {
   if (!windowManager) {
     return { affectedWindowIds: [], systemCommandResults: [] };
   }
@@ -258,7 +290,52 @@ async function enactToolActions(
         }
       }
 
+      if (
+        act.payload.scrollAction ||
+        act.payload.reloadNonce ||
+        act.payload.cleanPopupsNonce ||
+        act.payload.clickAction ||
+        typeof act.payload.zoomFactor === 'number'
+      ) {
+        preparedWindowActions.push(act);
+        continue;
+      }
+
       if (act.payload.url) {
+        // Hybrid routing: signed-in & DRM sites (iPlayer, Netflix, Gmail, Outlook, Calendar) open in the signed-in desktop browser
+        if (
+          act.payload.displayMode !== 'image' &&
+          shouldOpenInDesktopBrowser(act.payload.url)
+        ) {
+          let targetUrl = act.payload.url;
+          // If LLM returned bare iPlayer homepage while title names a specific show (e.g. "BBC iPlayer - Strike"), convert to iPlayer search
+          if (
+            /^https?:\/\/(?:www\.)?bbc\.co\.uk\/iplayer\/?$/i.test(targetUrl) &&
+            act.title
+          ) {
+            const showFromTitle = act.title
+              .replace(/^bbc\s+iplayer\s*[-–—:|]*\s*/i, '')
+              .replace(/\s*[-–—:|]*\s*bbc\s+iplayer$/i, '')
+              .trim();
+            if (
+              showFromTitle &&
+              !/^(?:bbc\s+iplayer|home|home\s*page|main\s*page|start|index|website)$/i.test(
+                showFromTitle
+              )
+            ) {
+              targetUrl = `https://www.bbc.co.uk/iplayer/search?q=${encodeURIComponent(showFromTitle)}`;
+            }
+          }
+          systemActions.push({
+            action: 'system_command',
+            systemCommand: {
+              command: 'open_url',
+              target: targetUrl,
+              label: act.title || targetUrl,
+            },
+          });
+          continue;
+        }
         const checked = await verifyOrResolveWebUrl(
           act.payload.url,
           act.title,
@@ -284,12 +361,96 @@ async function enactToolActions(
       : [];
 
   const systemCommandResults: string[] = [];
+  let updatedConfig: AssistantConfig | undefined;
+
   for (const act of systemActions) {
     if (act.systemCommand) {
-      const res = await executeSafeSystemCommand(act.systemCommand);
+      if (act.systemCommand.command === 'update_config') {
+        const prevCfg = loadConfig();
+        let patch: Partial<AssistantConfig> = {};
+        if (act.systemCommand.target === 'speech_faster') {
+          patch = {
+            speechRate: Math.min(1.5, Number(((prevCfg.speechRate || 1.25) + 0.15).toFixed(2))),
+          };
+        } else if (act.systemCommand.target === 'speech_slower') {
+          patch = {
+            speechRate: Math.max(0.75, Number(((prevCfg.speechRate || 1.25) - 0.15).toFixed(2))),
+          };
+        } else {
+          try {
+            patch = JSON.parse(act.systemCommand.target) as Partial<AssistantConfig>;
+          } catch {
+            patch = {};
+          }
+        }
+        updatedConfig = saveConfig(patch);
+        if (
+          typeof patch.alwaysOnTopHub === 'boolean' &&
+          patch.alwaysOnTopHub !== prevCfg.alwaysOnTopHub
+        ) {
+          windowManager.setHubAlwaysOnTop(updatedConfig.alwaysOnTopHub);
+        }
+        systemCommandResults.push(
+          `Updated setting: ${act.systemCommand.label || act.systemCommand.target}`
+        );
+        appendUatEvent('system', 'update_config', { patch });
+        continue;
+      }
+
+      if (
+        act.systemCommand.command === 'focus_app' ||
+        act.systemCommand.command === 'maximize_app' ||
+        act.systemCommand.command === 'open_url'
+      ) {
+        windowManager.unpinAllInsightWindows();
+      }
+      let effectiveCmd = act.systemCommand;
+      if (effectiveCmd.command === 'open_url') {
+        const portal = detectStreamingPortal(effectiveCmd.target);
+        if (portal) {
+          lastDesktopPortal = portal;
+        }
+        // Resolve BBC iPlayer search URLs to the verified programme/episode page before opening in Chrome
+        try {
+          const parsedUrl = new URL(effectiveCmd.target);
+          if (
+            /(^|\.)bbc\.co\.uk$/i.test(parsedUrl.hostname) &&
+            /^\/iplayer\/search\/?$/i.test(parsedUrl.pathname)
+          ) {
+            const qParam = (
+              parsedUrl.searchParams.get('q') ||
+              parsedUrl.searchParams.get('d') ||
+              ''
+            ).trim();
+            if (qParam) {
+              const resolved = await resolveIplayerShowUrl(qParam);
+              effectiveCmd = {
+                ...effectiveCmd,
+                target: resolved.url,
+              };
+            }
+          }
+        } catch {
+          // Keep original URL
+        }
+      }
+      const shouldReuseDesktopTab =
+        effectiveCmd.command === 'open_url' &&
+        Boolean(lastDesktopUrl) &&
+        !opts?.wantsNewTab;
+
+      const res = await executeSafeSystemCommand(
+        effectiveCmd,
+        windowManager.listRecords(),
+        { reuseBrowserTab: shouldReuseDesktopTab }
+      );
+      if (effectiveCmd.command === 'open_url' && res.ok) {
+        lastDesktopUrl = effectiveCmd.target;
+      }
       systemCommandResults.push(res.message);
-      appendUatEvent('system', act.systemCommand.command, {
-        target: act.systemCommand.target,
+      appendUatEvent('system', effectiveCmd.command, {
+        target: effectiveCmd.target,
+        reusedTab: shouldReuseDesktopTab,
         ok: res.ok,
         message: res.message,
       });
@@ -320,7 +481,7 @@ async function enactToolActions(
     });
   }
 
-  return { affectedWindowIds, systemCommandResults };
+  return { affectedWindowIds, systemCommandResults, updatedConfig };
 }
 
 function registerIpcHandlers(): void {
@@ -382,7 +543,7 @@ function registerIpcHandlers(): void {
               };
             }
             if (!wake.command) {
-              const ack = 'Listening, Stevie.';
+              const ack = 'Listening.';
               const tts = await attachLocalTtsIfNeeded(ack, config);
               return {
                 transcript: localTranscript || 'Braga',
@@ -418,7 +579,7 @@ function registerIpcHandlers(): void {
           // If Stevie still says "Braga, ..." out of habit, strip the wake address cleanly
           const wake = matchWakeWord(localTranscript);
           if (wake.matched && !wake.command) {
-            const ack = 'Listening, Stevie.';
+            const ack = 'Listening.';
             const tts = await attachLocalTtsIfNeeded(ack, config);
             return {
               transcript: localTranscript,
@@ -453,7 +614,7 @@ function registerIpcHandlers(): void {
             workingReq.text.trim()
           ))
       ) {
-        const spokenReply = 'Opening your transcription history now, Stevie.';
+        const spokenReply = 'Opening your transcription history.';
         const tts = await attachLocalTtsIfNeeded(spokenReply, config);
         return {
           transcript: workingReq.text.trim(),
@@ -479,8 +640,8 @@ function registerIpcHandlers(): void {
           );
           const spokenReply =
             systemCommandResults.length > 0
-              ? `Done, Stevie. ${systemCommandResults.join('. ')}.`
-              : `Done, Stevie. Enacted your request.`;
+              ? `Done. ${systemCommandResults.join('. ')}.`
+              : 'Done. Request enacted.';
           pushHistoryTurn('assistant', spokenReply);
           const tts = await attachLocalTtsIfNeeded(spokenReply, config);
           return {
@@ -497,7 +658,7 @@ function registerIpcHandlers(): void {
         }
         if (intent === 'cancel') {
           pendingProposal = null;
-          const spokenReply = 'Cancelled, Stevie. Standing by.';
+          const spokenReply = 'Cancelled. Standing by.';
           const tts = await attachLocalTtsIfNeeded(spokenReply, config);
           return {
             transcript: workingReq.text,
@@ -509,6 +670,206 @@ function registerIpcHandlers(): void {
             latencyMs: Date.now() - started,
             historyCount: conversationHistory.length,
           };
+        }
+      }
+
+      // 1B. Live local hardware/weather/market/calendar/email tools (BL-06, BL-08, BL-17)
+      if (workingReq.text && !workingReq.imageBase64) {
+        const liveResult = await tryHandleLiveToolQuery(workingReq.text, config);
+        if (liveResult) {
+          pendingProposal = null;
+          const currentWins = windowManager.listRecords();
+          const finalActions = resolveWebWindowReuse(
+            liveResult.actions,
+            currentWins,
+            liveResult.transcript
+          );
+          const { affectedWindowIds, systemCommandResults, updatedConfig } =
+            await enactToolActions(finalActions);
+          pushHistoryTurn('user', liveResult.transcript);
+          pushHistoryTurn('assistant', liveResult.spokenReply);
+          const effectiveCfg = updatedConfig ?? config;
+          const tts = await attachLocalTtsIfNeeded(liveResult.spokenReply, effectiveCfg);
+          const totalLatencyMs = Date.now() - started;
+          appendTranscriptEntry({
+            kind: 'exchange',
+            transcript: liveResult.transcript,
+            spokenReply: liveResult.spokenReply,
+            providerUsed: config.provider,
+            latencyMs: totalLatencyMs,
+            actionsSummary: finalActions.map(describeToolAction),
+          });
+          return {
+            transcript: liveResult.transcript,
+            spokenReply: liveResult.spokenReply,
+            ...tts,
+            windows: windowManager.listRecords(),
+            affectedWindowIds,
+            systemCommandResults:
+              systemCommandResults.length > 0 ? systemCommandResults : undefined,
+            updatedConfig,
+            providerUsed: config.provider,
+            latencyMs: totalLatencyMs,
+            historyCount: conversationHistory.length,
+          };
+        }
+      }
+
+      // 1C. Follow-up episode or show request right after opening a desktop streaming portal (reuses active Chrome tab!)
+      if (
+        workingReq.text &&
+        !workingReq.imageBase64 &&
+        lastDesktopPortal &&
+        windowManager.listRecords().filter((w) => w.type === 'web').length === 0
+      ) {
+        const wantsNewTab = /\bnew\s+tab\b/i.test(workingReq.text);
+
+        // Episode selector on an open BBC iPlayer series page (e.g. "Series 1, episode 1", "Episode 2", "See you at episode one")
+        if (
+          lastDesktopPortal === 'iplayer' &&
+          lastDesktopUrl &&
+          /\/iplayer\/episodes?\//i.test(lastDesktopUrl)
+        ) {
+          const epMatch = workingReq.text
+            .toLowerCase()
+            .match(
+              /\bepisode\s+(one|two|three|four|five|six|seven|eight|nine|ten|\d{1,2})\b/i
+            );
+          if (epMatch) {
+            const wordToNum: Record<string, number> = {
+              one: 1,
+              two: 2,
+              three: 3,
+              four: 4,
+              five: 5,
+              six: 6,
+              seven: 7,
+              eight: 8,
+              nine: 9,
+              ten: 10,
+            };
+            const rawNum = epMatch[1].toLowerCase();
+            const epNum = wordToNum[rawNum] ?? Number(rawNum);
+            const episodeUrl = await resolveIplayerEpisodeUrl(lastDesktopUrl, epNum);
+            if (episodeUrl) {
+              const spokenReply = `Opening episode ${epNum}.`;
+              const acts: ToolActionInstruction[] = [
+                {
+                  action: 'system_command',
+                  systemCommand: {
+                    command: 'open_url',
+                    target: episodeUrl,
+                    label: `Episode ${epNum}`,
+                  },
+                },
+              ];
+              const { affectedWindowIds, systemCommandResults } =
+                await enactToolActions(acts, { wantsNewTab });
+              pushHistoryTurn('user', workingReq.text.trim());
+              pushHistoryTurn('assistant', spokenReply);
+              const tts = await attachLocalTtsIfNeeded(spokenReply, config);
+              const totalLatencyMs = Date.now() - started;
+              appendTranscriptEntry({
+                kind: 'exchange',
+                transcript: workingReq.text.trim(),
+                spokenReply,
+                providerUsed: 'demo',
+                latencyMs: totalLatencyMs,
+                actionsSummary: acts.map(describeToolAction),
+              });
+              return {
+                transcript: workingReq.text.trim(),
+                spokenReply,
+                ...tts,
+                windows: windowManager.listRecords(),
+                affectedWindowIds,
+                systemCommandResults,
+                providerUsed: 'demo',
+                latencyMs: totalLatencyMs,
+                historyCount: conversationHistory.length,
+              };
+            }
+          }
+        }
+
+        const portalShowMatch = workingReq.text
+          .trim()
+          .replace(/[.?!]+$/g, '')
+          .match(
+            /^(?:(?:ok|okay|yes|yeah|no),?\s+)?(?:can\s+you\s+|could\s+you\s+)?(?:please\s+)?(?:open|play|watch|find)[,\s]+(.+)$/i
+          );
+        if (portalShowMatch) {
+          const candidateShow = portalShowMatch[1]
+            .replace(/[,]+/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+          const isOtherDomainOrCommand =
+            /^(?:the\s+|my\s+|a\s+)?(?:full\s*screen|maximised?|maximized?|webcam|camera|telemetry|pc\s+telemetry|calculator|chrome|edge|browser|notepad|spotify|vscode|vs\s+code|terminal|powershell|settings|task\s+manager|explorer|downloads|documents|desktop|pictures|music|videos|bbc\s+(?:news|sport|business|weather|iplayer)|iplayer|netflix|disney|prime|youtube|gmail|outlook|calendar|timer|stopwatch|notes|history|transcription|home\s*page)/i.test(
+              candidateShow
+            ) ||
+            /\b(on\s+spotify|on\s+youtube|in\s+a\s+new\s+window|folder|screenshot|clipboard)\b/i.test(
+              candidateShow
+            );
+          if (candidateShow.length >= 2 && candidateShow.length <= 60 && !isOtherDomainOrCommand) {
+            let targetUrl = '';
+            let spokenReply = '';
+            if (lastDesktopPortal === 'iplayer') {
+              const resolved = await resolveIplayerShowUrl(candidateShow);
+              targetUrl = resolved.url;
+              spokenReply = resolved.matchedSlug
+                ? `Opening ${candidateShow} on BBC iPlayer.`
+                : `Searching BBC iPlayer for ${candidateShow}.`;
+            } else if (lastDesktopPortal === 'netflix') {
+              targetUrl = `https://www.netflix.com/search?q=${encodeURIComponent(candidateShow)}`;
+              spokenReply = `Searching Netflix for ${candidateShow}.`;
+            } else if (lastDesktopPortal === 'prime') {
+              targetUrl = `https://www.primevideo.com/search/ref=atv_nb_sr?phrase=${encodeURIComponent(candidateShow)}`;
+              spokenReply = `Searching Prime Video for ${candidateShow}.`;
+            } else if (lastDesktopPortal === 'itv') {
+              targetUrl = `https://www.itv.com/watch/search?q=${encodeURIComponent(candidateShow)}`;
+              spokenReply = `Searching ITVX for ${candidateShow}.`;
+            } else if (lastDesktopPortal === 'channel4') {
+              targetUrl = `https://www.channel4.com/search?q=${encodeURIComponent(candidateShow)}`;
+              spokenReply = `Searching Channel 4 for ${candidateShow}.`;
+            }
+            if (targetUrl) {
+              const acts: ToolActionInstruction[] = [
+                {
+                  action: 'system_command',
+                  systemCommand: {
+                    command: 'open_url',
+                    target: targetUrl,
+                    label: candidateShow,
+                  },
+                },
+              ];
+              const { affectedWindowIds, systemCommandResults } =
+                await enactToolActions(acts);
+              pushHistoryTurn('user', workingReq.text.trim());
+              pushHistoryTurn('assistant', spokenReply);
+              const tts = await attachLocalTtsIfNeeded(spokenReply, config);
+              const totalLatencyMs = Date.now() - started;
+              appendTranscriptEntry({
+                kind: 'exchange',
+                transcript: workingReq.text.trim(),
+                spokenReply,
+                providerUsed: 'demo',
+                latencyMs: totalLatencyMs,
+                actionsSummary: acts.map(describeToolAction),
+              });
+              return {
+                transcript: workingReq.text.trim(),
+                spokenReply,
+                ...tts,
+                windows: windowManager.listRecords(),
+                affectedWindowIds,
+                systemCommandResults,
+                providerUsed: 'demo',
+                latencyMs: totalLatencyMs,
+                historyCount: conversationHistory.length,
+              };
+            }
+          }
         }
       }
 
@@ -557,8 +918,8 @@ function registerIpcHandlers(): void {
           );
           const spokenReply =
             systemCommandResults.length > 0
-              ? `Done, Stevie. ${systemCommandResults.join('. ')}.`
-              : `Confirmed and enacted, Stevie.`;
+              ? `Done. ${systemCommandResults.join('. ')}.`
+              : 'Confirmed and enacted.';
           pushHistoryTurn('assistant', spokenReply);
           const tts = await attachLocalTtsIfNeeded(spokenReply, config);
           return {
@@ -575,7 +936,7 @@ function registerIpcHandlers(): void {
         }
         if (voiceIntent === 'cancel') {
           pendingProposal = null;
-          const spokenReply = 'No problem, Stevie — cancelled.';
+          const spokenReply = 'No problem — cancelled.';
           const tts = await attachLocalTtsIfNeeded(spokenReply, config);
           return {
             transcript: result.transcript,
@@ -647,7 +1008,7 @@ function registerIpcHandlers(): void {
           descriptions.length > 1
             ? ` and ${descriptions.length - 1} more action${descriptions.length > 2 ? 's' : ''}`
             : ''
-        } — shall I go ahead, Stevie?`;
+        } — shall I go ahead?`;
         const tts = await attachLocalTtsIfNeeded(confirmSpeech, config);
 
         return {
@@ -667,17 +1028,60 @@ function registerIpcHandlers(): void {
 
       // 6. Enact immediately
       pendingProposal = null;
-      const { affectedWindowIds, systemCommandResults } = await enactToolActions(
-        result.actions
-      );
+      const wantsNewTab = /\bnew\s+tab\b/i.test(result.transcript || workingReq.text || '');
+      const { affectedWindowIds, systemCommandResults, updatedConfig } =
+        await enactToolActions(result.actions, { wantsNewTab });
 
-      if (result.spokenReply && !result.error) {
-        pushHistoryTurn('assistant', result.spokenReply);
+      let finalSpokenReply = result.spokenReply;
+
+      // Enrich spoken reply for clipboard read/summarise/grammar (BL-13)
+      const clipAct = result.actions.find(
+        (a) => a.action === 'system_command' && a.systemCommand?.command === 'read_clipboard'
+      );
+      if (clipAct?.systemCommand) {
+        const clipText = readClipboardSafe();
+        if (!clipText) {
+          finalSpokenReply = 'Your clipboard is currently empty.';
+        } else if (clipAct.systemCommand.target === 'read') {
+          finalSpokenReply = `Your clipboard says: ${clipText.slice(0, 260)}`;
+        } else {
+          const clipPrompt =
+            clipAct.systemCommand.target === 'grammar'
+              ? `Fix the grammar and spelling in this clipboard text and reply concisely with the improved version in UK English (no windows):\n\n${clipText.slice(0, 1200)}`
+              : `Summarise this clipboard text in 1 or 2 concise UK English sentences (no windows):\n\n${clipText.slice(0, 1500)}`;
+          const summaryRes = await processAssistantQuery(
+            { text: clipPrompt },
+            [],
+            config,
+            []
+          );
+          if (summaryRes.spokenReply && !summaryRes.error) {
+            finalSpokenReply = summaryRes.spokenReply;
+          } else {
+            finalSpokenReply = `Clipboard excerpt: ${clipText.slice(0, 240)}`;
+          }
+        }
+      } else if (
+        systemCommandResults.length > 0 &&
+        result.actions.some(
+          (a) =>
+            a.action === 'system_command' &&
+            (a.systemCommand?.command === 'find_files' ||
+              a.systemCommand?.command === 'export_window' ||
+              a.systemCommand?.command === 'save_screenshot')
+        )
+      ) {
+        finalSpokenReply = systemCommandResults[0];
       }
 
+      if (finalSpokenReply && !result.error) {
+        pushHistoryTurn('assistant', finalSpokenReply);
+      }
+
+      const effectiveConfig = updatedConfig ?? config;
       const tts = await attachLocalTtsIfNeeded(
-        result.spokenReply,
-        config,
+        finalSpokenReply,
+        effectiveConfig,
         result.ttsAudioBase64,
         result.ttsMimeType
       );
@@ -687,7 +1091,7 @@ function registerIpcHandlers(): void {
         appendTranscriptEntry({
           kind: 'exchange',
           transcript: result.transcript,
-          spokenReply: result.spokenReply,
+          spokenReply: finalSpokenReply,
           providerUsed: result.providerUsed,
           latencyMs: totalLatencyMs,
           actionsSummary: result.actions.map(describeToolAction),
@@ -697,12 +1101,13 @@ function registerIpcHandlers(): void {
 
       return {
         transcript: result.transcript,
-        spokenReply: result.spokenReply,
+        spokenReply: finalSpokenReply,
         ...tts,
         windows: windowManager.listRecords(),
         affectedWindowIds,
         systemCommandResults:
           systemCommandResults.length > 0 ? systemCommandResults : undefined,
+        updatedConfig,
         providerUsed: result.providerUsed,
         latencyMs: totalLatencyMs,
         error: result.error,
@@ -724,7 +1129,7 @@ function registerIpcHandlers(): void {
       if (!proposal || (proposalId && proposal.id !== proposalId)) {
         return {
           transcript: '',
-          spokenReply: 'There are no pending actions to confirm, Stevie.',
+          spokenReply: 'There are no pending actions to confirm.',
           windows: windowManager.listRecords(),
           affectedWindowIds: [],
           providerUsed: config.provider,
@@ -739,8 +1144,8 @@ function registerIpcHandlers(): void {
       );
       const spokenReply =
         systemCommandResults.length > 0
-          ? `Done, Stevie. ${systemCommandResults.join('. ')}.`
-          : `Done, Stevie. ${proposal.descriptions[0]}.`;
+          ? `Done. ${systemCommandResults.join('. ')}.`
+          : `Done. ${proposal.descriptions[0]}.`;
       pushHistoryTurn('assistant', spokenReply);
       const tts = await attachLocalTtsIfNeeded(spokenReply, config);
 
@@ -925,6 +1330,36 @@ if (!gotSingleLock) {
   app.on('second-instance', () => {
     const cfg = loadConfig();
     windowManager?.createOrFocusHub(cfg.alwaysOnTopHub);
+  });
+
+  app.on('web-contents-created', (_event, contents) => {
+    if (contents.getType() !== 'webview') return;
+
+    const runSubframeCleanup = () => {
+      if (contents.isDestroyed()) return;
+      const frames = contents.mainFrame?.framesInSubtree || [];
+      for (const frame of frames) {
+        if (frame.isDestroyed()) continue;
+        void frame
+          .executeJavaScript(WEBVIEW_POPUP_CLEANER_SCRIPT, true)
+          .then((res) => {
+            const dismissed = res as DismissedOverlayResult | null;
+            if (!dismissed) return;
+            appendUatEvent('webview', dismissed.action, {
+              url: frame.url || contents.getURL(),
+              label: dismissed.label,
+              frame: frame === contents.mainFrame ? 'main' : 'subframe',
+            });
+          })
+          .catch(() => {});
+      }
+    };
+
+    contents.on('did-finish-load', () => {
+      setTimeout(runSubframeCleanup, 300);
+      setTimeout(runSubframeCleanup, 1500);
+      setTimeout(runSubframeCleanup, 3500);
+    });
   });
 
   app.whenReady().then(() => {

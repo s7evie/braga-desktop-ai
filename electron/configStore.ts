@@ -24,6 +24,8 @@ interface PersistedConfigFile {
   speechRate: number;
   globalShortcut: string;
   alwaysOnTopHub: boolean;
+  calendarIcsUrl?: string;
+  mailProvider?: 'gmail' | 'outlook';
 }
 
 export const DEFAULT_ASSISTANT_CONFIG: AssistantConfig = {
@@ -44,6 +46,8 @@ export const DEFAULT_ASSISTANT_CONFIG: AssistantConfig = {
   speechRate: 1.25,
   globalShortcut: 'Alt+Space',
   alwaysOnTopHub: false,
+  calendarIcsUrl: '',
+  mailProvider: 'gmail',
 };
 
 function getConfigPath(): string {
@@ -146,6 +150,14 @@ export function loadConfig(): AssistantConfig {
         typeof raw.alwaysOnTopHub === 'boolean'
           ? raw.alwaysOnTopHub
           : DEFAULT_ASSISTANT_CONFIG.alwaysOnTopHub,
+      calendarIcsUrl:
+        typeof raw.calendarIcsUrl === 'string'
+          ? raw.calendarIcsUrl
+          : DEFAULT_ASSISTANT_CONFIG.calendarIcsUrl,
+      mailProvider:
+        raw.mailProvider === 'outlook' || raw.mailProvider === 'gmail'
+          ? raw.mailProvider
+          : DEFAULT_ASSISTANT_CONFIG.mailProvider,
     };
     return cachedConfig;
   } catch {
@@ -186,6 +198,8 @@ export function saveConfig(partial: Partial<AssistantConfig>): AssistantConfig {
     speechRate: next.speechRate,
     globalShortcut: next.globalShortcut,
     alwaysOnTopHub: next.alwaysOnTopHub,
+    calendarIcsUrl: next.calendarIcsUrl || '',
+    mailProvider: next.mailProvider || 'gmail',
   };
 
   try {

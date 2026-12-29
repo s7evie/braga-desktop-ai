@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import type { SystemTelemetrySnapshot } from '../src/types/assistant';
@@ -8,6 +9,88 @@ interface CpuTimesSnapshot {
 }
 
 let prevCpuSnapshot: CpuTimesSnapshot | null = null;
+let cachedGpu: { ts: number; data: SystemTelemetrySnapshot['gpu'] } | null = null;
+let cachedProcs: {
+  ts: number;
+  data: SystemTelemetrySnapshot['topProcesses'];
+} | null = null;
+
+function queryNvidiaGpu(): SystemTelemetrySnapshot['gpu'] {
+  const now = Date.now();
+  if (cachedGpu && now - cachedGpu.ts < 3000) {
+    return cachedGpu.data;
+  }
+  try {
+    const raw = execFileSync(
+      'nvidia-smi',
+      [
+        '--query-gpu=name,temperature.gpu,utilization.gpu,memory.used,memory.total,power.draw',
+        '--format=csv,noheader,nounits',
+      ],
+      { timeout: 1500, windowsHide: true, encoding: 'utf-8' }
+    ).trim();
+    const firstLine = raw.split(/\r?\n/)[0] || '';
+    const parts = firstLine.split(',').map((s) => s.trim());
+    if (parts.length >= 5) {
+      const tempC = Number(parts[1]);
+      const utilPercent = Number(parts[2]);
+      const memUsedMb = Number(parts[3]);
+      const memTotalMb = Number(parts[4]);
+      const powerW = parts[5] ? Math.round(Number(parts[5])) : undefined;
+      if (Number.isFinite(tempC) && Number.isFinite(memTotalMb) && memTotalMb > 0) {
+        const data: SystemTelemetrySnapshot['gpu'] = {
+          name: parts[0],
+          tempC: Math.round(tempC),
+          utilPercent: Math.round(Number.isFinite(utilPercent) ? utilPercent : 0),
+          memUsedGb: Math.round((memUsedMb / 1024) * 10) / 10,
+          memTotalGb: Math.round((memTotalMb / 1024) * 10) / 10,
+          ...(powerW && Number.isFinite(powerW) ? { powerW } : {}),
+        };
+        cachedGpu = { ts: now, data };
+        return data;
+      }
+    }
+  } catch {
+    // Non-NVIDIA machine or nvidia-smi unavailable
+  }
+  cachedGpu = { ts: now, data: undefined };
+  return undefined;
+}
+
+function queryTopProcesses(): SystemTelemetrySnapshot['topProcesses'] {
+  const now = Date.now();
+  if (cachedProcs && now - cachedProcs.ts < 5000) {
+    return cachedProcs.data;
+  }
+  if (process.platform !== 'win32') return undefined;
+  try {
+    const raw = execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        'Get-Process | Group-Object ProcessName | ForEach-Object { [PSCustomObject]@{ name = $_.Name; memMb = [math]::Round((($_.Group | Measure-Object WorkingSet64 -Sum).Sum / 1MB)) } } | Sort-Object memMb -Descending | Select-Object -First 6 | ConvertTo-Json -Compress',
+      ],
+      { timeout: 2200, windowsHide: true, encoding: 'utf-8' }
+    ).trim();
+    if (raw) {
+      const parsed = JSON.parse(raw) as
+        | Array<{ name: string; memMb: number }>
+        | { name: string; memMb: number };
+      const list = Array.isArray(parsed) ? parsed : [parsed];
+      const cleaned = list
+        .filter((p) => p && typeof p.name === 'string' && Number.isFinite(p.memMb))
+        .slice(0, 6);
+      cachedProcs = { ts: now, data: cleaned };
+      return cleaned;
+    }
+  } catch {
+    // Ignore transient PowerShell failure
+  }
+  cachedProcs = { ts: now, data: undefined };
+  return undefined;
+}
 
 function readCpuTotals(): CpuTimesSnapshot {
   const cpus = os.cpus();
@@ -108,6 +191,8 @@ export function collectSystemTelemetry(): SystemTelemetrySnapshot {
       totalMem > 0 ? Math.round((usedMem / totalMem) * 100) : 0,
     uptimeSec: Math.floor(os.uptime()),
     drives: readDrives(),
+    gpu: queryNvidiaGpu(),
+    topProcesses: queryTopProcesses(),
     networkInterfaces: readNetworkInterfaces(),
   };
 }

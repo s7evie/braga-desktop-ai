@@ -1046,4 +1046,543 @@ describe('normalizePayload', () => {
     expect(visionRes.spokenReply).toBe('I see Stevie at his desk.');
     expect(visionRes.actions).toEqual([]);
   });
+
+  it('opens the main story, topic-matched article, and navigates back using visible web pageLinks', async () => {
+    const bbcBusiness = makeWindow({
+      id: 'win-bbc-biz',
+      type: 'web',
+      title: 'BBC Business News',
+      payload: {
+        kind: 'web',
+        url: 'https://www.bbc.co.uk/news/business',
+        pageTitle: 'Business - BBC News',
+        pageLinks: [
+          {
+            text: 'Bank of England holds UK interest rates steady at 4.5%',
+            url: 'https://www.bbc.co.uk/news/articles/c1111111111o',
+          },
+          {
+            text: 'Energy bills forecast to drop next quarter across Scotland',
+            url: 'https://www.bbc.co.uk/news/articles/c2222222222o',
+          },
+        ],
+      },
+    });
+
+    const leadRes = await processAssistantQuery(
+      { text: 'Open the main story on that page.' },
+      [bbcBusiness],
+      { ...BASE_CONFIG, provider: 'lmstudio', lmStudioModel: 'mistral-small-3.1-24b-instruct-2503' }
+    );
+    expect(leadRes.actions).toHaveLength(1);
+    expect(leadRes.actions[0].action).toBe('update_window');
+    expect(leadRes.actions[0].windowId).toBe('win-bbc-biz');
+    expect(
+      leadRes.actions[0].payload?.kind === 'web' && leadRes.actions[0].payload.url
+    ).toBe('https://www.bbc.co.uk/news/articles/c1111111111o');
+
+    const topicRes = await processAssistantQuery(
+      { text: 'Open the story about energy bills.' },
+      [bbcBusiness],
+      { ...BASE_CONFIG, provider: 'lmstudio', lmStudioModel: 'mistral-small-3.1-24b-instruct-2503' }
+    );
+    expect(
+      topicRes.actions[0].payload?.kind === 'web' && topicRes.actions[0].payload.url
+    ).toBe('https://www.bbc.co.uk/news/articles/c2222222222o');
+
+    const openedArticle = makeWindow({
+      id: 'win-bbc-biz',
+      type: 'web',
+      title: 'Bank of England holds UK interest rates steady',
+      payload: {
+        kind: 'web',
+        url: 'https://www.bbc.co.uk/news/articles/c1111111111o',
+        previousUrl: 'https://www.bbc.co.uk/news/business',
+      },
+    });
+    const backRes = await processAssistantQuery(
+      { text: 'Go back.' },
+      [openedArticle],
+      { ...BASE_CONFIG, provider: 'lmstudio', lmStudioModel: 'mistral-small-3.1-24b-instruct-2503' }
+    );
+    expect(
+      backRes.actions[0].payload?.kind === 'web' && backRes.actions[0].payload.url
+    ).toBe('https://www.bbc.co.uk/news/business');
+
+    const scrollRes = await processAssistantQuery(
+      { text: 'Scroll down.' },
+      [bbcBusiness],
+      { ...BASE_CONFIG, provider: 'lmstudio', lmStudioModel: 'mistral-small-3.1-24b-instruct-2503' }
+    );
+    expect(scrollRes.actions[0].action).toBe('update_window');
+    expect(
+      scrollRes.actions[0].payload?.kind === 'web' &&
+        scrollRes.actions[0].payload.scrollAction?.direction
+    ).toBe('down');
+    expect(
+      scrollRes.actions[0].payload?.kind === 'web' &&
+        scrollRes.actions[0].payload.pageLinks?.length
+    ).toBe(2);
+  });
+
+  it('routes external app focus, maximise, and system media controls via 0ms fast-paths', async () => {
+    const focusRes = await processAssistantQuery(
+      { text: 'Bring Spotify to the front.' },
+      [],
+      { ...BASE_CONFIG, provider: 'lmstudio', lmStudioModel: 'mistral-small-3.1-24b-instruct-2503' }
+    );
+    expect(focusRes.actions).toEqual([
+      {
+        action: 'system_command',
+        systemCommand: { command: 'focus_app', target: 'spotify', label: 'spotify' },
+      },
+    ]);
+
+    const maxRes = await processAssistantQuery(
+      { text: 'Make Spotify full screen.' },
+      [],
+      { ...BASE_CONFIG, provider: 'lmstudio', lmStudioModel: 'mistral-small-3.1-24b-instruct-2503' }
+    );
+    expect(maxRes.actions).toEqual([
+      {
+        action: 'system_command',
+        systemCommand: { command: 'maximize_app', target: 'spotify', label: 'spotify' },
+      },
+    ]);
+
+    const playRes = await processAssistantQuery(
+      { text: 'Can you press the play button?' },
+      [],
+      { ...BASE_CONFIG, provider: 'lmstudio', lmStudioModel: 'mistral-small-3.1-24b-instruct-2503' }
+    );
+    expect(playRes.actions).toEqual([
+      {
+        action: 'system_command',
+        systemCommand: { command: 'media_control', target: 'play_pause', label: 'Play / Pause' },
+      },
+    ]);
+
+    const nextRes = await processAssistantQuery(
+      { text: 'Next track.' },
+      [],
+      { ...BASE_CONFIG, provider: 'lmstudio', lmStudioModel: 'mistral-small-3.1-24b-instruct-2503' }
+    );
+    expect(nextRes.actions[0].systemCommand?.target).toBe('next_track');
+  });
+
+  it('repairs truncated Chart.js JSON, coerces code.content, strips unsolicited DuckDuckGo & non-allowlisted apps, and handles hyphenated PiP + full-screen single-photo spawn', async () => {
+    // BL-03: hyphenated bottom-right picture-in-picture
+    const telWin = makeWindow({
+      id: 'win-tel-1',
+      type: 'telemetry',
+      title: 'Live PC Telemetry',
+      payload: { kind: 'telemetry', focus: 'overview' },
+    });
+    const pipRes = await processAssistantQuery(
+      { text: 'Put the telemetry window in bottom-right picture-in-picture.' },
+      [telWin],
+      { ...BASE_CONFIG, provider: 'lmstudio', lmStudioModel: 'mistral-small-3.1-24b-instruct-2503' }
+    );
+    expect(pipRes.actions[0]).toMatchObject({
+      action: 'position_window',
+      windowId: 'win-tel-1',
+      position: { zone: 'pip-bottom-right' },
+    });
+
+    // BL-04: brand-new single photo full-screen attaches resize: { preset: 'maximize' }
+    const photoRes = await processAssistantQuery(
+      { text: 'Show me a single photo of Tynecastle Stadium full screen.' },
+      [],
+      { ...BASE_CONFIG, provider: 'lmstudio', lmStudioModel: 'mistral-small-3.1-24b-instruct-2503' }
+    );
+    expect(photoRes.actions[0].action).toBe('spawn_window');
+    expect(photoRes.actions[0].resize).toEqual({ preset: 'maximize' });
+
+    // BL-01 (truncated Chart.js JSON missing final '}')
+    const truncatedChartJson =
+      '{"transcript":"Chart","spokenReply":"Here is your broadband chart.","actions":[{"action":"spawn_window","windowType":"chart","title":"UK Broadband","payload":{"kind":"chart","type":"bar","data":{"labels":["BT","Sky","Virgin"],"datasets":[{"label":"Mbps","data":[67,59,518]}]}}}]';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ choices: [{ message: { content: truncatedChartJson } }] }),
+      })
+    );
+    const chartRes = await processAssistantQuery(
+      { text: 'Create a broadband bar chart' },
+      [],
+      { ...BASE_CONFIG, provider: 'lmstudio', lmStudioModel: 'mistral-small-3.1-24b-instruct-2503' }
+    );
+    expect(chartRes.spokenReply).toBe('Here is your broadband chart.');
+    expect(chartRes.actions[0].payload?.kind).toBe('chart');
+    if (chartRes.actions[0].payload?.kind === 'chart') {
+      expect(chartRes.actions[0].payload.data).toHaveLength(3);
+      expect(chartRes.actions[0].payload.data[2].value).toBe(518);
+    }
+
+    // BL-01 (code payload using "content" instead of "code")
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  transcript: 'Python script',
+                  spokenReply: 'Opened your Python script.',
+                  actions: [
+                    {
+                      action: 'spawn_window',
+                      windowType: 'code',
+                      title: 'CPU Monitor',
+                      payload: { kind: 'code', content: 'import psutil\nprint(psutil.cpu_percent())' },
+                    },
+                  ],
+                }),
+              },
+            },
+          ],
+        }),
+      })
+    );
+    const codeRes = await processAssistantQuery(
+      { text: 'Write a Python script' },
+      [],
+      { ...BASE_CONFIG, provider: 'lmstudio', lmStudioModel: 'mistral-small-3.1-24b-instruct-2503' }
+    );
+    expect(
+      codeRes.actions[0].payload?.kind === 'code' && codeRes.actions[0].payload.code
+    ).toContain('import psutil');
+
+    // BL-02 + BL-05 (strips unsolicited DuckDuckGo on simple Q&A and drops non-allowlisted "banking" app)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  transcript: 'What is the capital of Scotland?',
+                  spokenReply: 'The capital of Scotland is Edinburgh.',
+                  actions: [
+                    {
+                      action: 'spawn_window',
+                      windowType: 'web',
+                      title: 'DuckDuckGo',
+                      payload: { kind: 'web', url: 'https://duckduckgo.com/?q=capital+of+Scotland' },
+                    },
+                    {
+                      action: 'system_command',
+                      systemCommand: { command: 'launch_app', target: 'banking' },
+                    },
+                  ],
+                }),
+              },
+            },
+          ],
+        }),
+      })
+    );
+    const cleanQa = await processAssistantQuery(
+      { text: 'What is the capital of Scotland?' },
+      [],
+      { ...BASE_CONFIG, provider: 'lmstudio', lmStudioModel: 'mistral-small-3.1-24b-instruct-2503' }
+    );
+    expect(cleanQa.actions).toEqual([]);
+  });
+
+  it('handles all P1 and P2 zero-latency fast-paths (web controls, article reader, settings, Spotify/YouTube, multi-timer, reminders, export, screenshot, lock, clipboard, file search)', async () => {
+    const webWin = makeWindow({
+      id: 'win-bbc-1',
+      type: 'web',
+      title: 'BBC Article',
+      payload: {
+        kind: 'web',
+        url: 'https://www.bbc.co.uk/news/articles/c1000000001o',
+        pageTextExcerpt:
+          'Scottish renewable energy generation reached a record high this winter. Grid operators credited strong offshore wind output and new battery storage facilities across Fife.',
+        zoomFactor: 1.0,
+      },
+    });
+
+    // BL-09: Reload, Zoom In/Out/Reset, Manual Reject Cookies
+    const reload = await processAssistantQuery({ text: 'Reload this webpage.' }, [webWin], BASE_CONFIG);
+    expect(reload.actions[0].payload?.kind === 'web' && reload.actions[0].payload.reloadNonce).toBeTruthy();
+
+    const zoomIn = await processAssistantQuery({ text: 'Zoom in on this webpage.' }, [webWin], BASE_CONFIG);
+    expect(zoomIn.actions[0].payload?.kind === 'web' && zoomIn.actions[0].payload.zoomFactor).toBe(1.2);
+
+    const cookies = await processAssistantQuery(
+      { text: 'Can you reject additional cookies on this page?' },
+      [webWin],
+      BASE_CONFIG
+    );
+    expect(cookies.actions[0].payload?.kind === 'web' && cookies.actions[0].payload.cleanPopupsNonce).toBeTruthy();
+
+    // BL-07: Read main article aloud
+    const readAloud = await processAssistantQuery(
+      { text: 'Read the main article on this page aloud to me.' },
+      [webWin],
+      BASE_CONFIG
+    );
+    expect(readAloud.actions).toEqual([]);
+    expect(readAloud.spokenReply).toContain('Scottish renewable energy generation');
+
+    // BL-10: Voice settings control
+    const alwaysOn = await processAssistantQuery(
+      { text: 'Switch to always listening mode.' },
+      [],
+      BASE_CONFIG
+    );
+    expect(alwaysOn.actions[0].systemCommand?.command).toBe('update_config');
+    expect(alwaysOn.actions[0].systemCommand?.target).toContain('"alwaysListeningMode":true');
+
+    const faster = await processAssistantQuery({ text: 'Speak faster.' }, [], BASE_CONFIG);
+    expect(faster.actions[0].systemCommand?.target).toBe('speech_faster');
+
+    // BL-11: Spotify search URI & YouTube search
+    const spotify = await processAssistantQuery({ text: 'Play some Oasis on Spotify.' }, [], BASE_CONFIG);
+    expect(spotify.actions[0].systemCommand?.command).toBe('spotify_search');
+    expect(spotify.actions[0].systemCommand?.target).toBe('spotify:search:Oasis');
+
+    const yt = await processAssistantQuery(
+      { text: 'Play YouTube video of Hearts highlights.' },
+      [],
+      BASE_CONFIG
+    );
+    expect(yt.actions[0].payload?.kind === 'web' && yt.actions[0].payload.url).toBe(
+      'https://www.youtube.com/results?search_query=Hearts%20highlights'
+    );
+
+    // BL-12: Multi-timer & Wall-clock reminder
+    const multi = await processAssistantQuery(
+      { text: 'Set a 5 minute timer for tea and a 20 minute timer for oven.' },
+      [],
+      BASE_CONFIG
+    );
+    expect(multi.actions[0].payload?.kind).toBe('timer');
+    if (multi.actions[0].payload?.kind === 'timer') {
+      expect(multi.actions[0].payload.timers).toHaveLength(2);
+      expect(multi.actions[0].payload.timers[0].durationSec).toBe(300);
+      expect(multi.actions[0].payload.timers[1].durationSec).toBe(1200);
+    }
+
+    const remind = await processAssistantQuery(
+      { text: 'Remind me at 5pm to check the football scores.' },
+      [],
+      BASE_CONFIG
+    );
+    expect(remind.actions[0].payload?.kind).toBe('timer');
+    if (remind.actions[0].payload?.kind === 'timer') {
+      expect(remind.actions[0].payload.timers[0].label).toContain('17:00');
+      expect(remind.actions[0].payload.timers[0].label).toContain('check the football scores');
+    }
+
+    // BL-13: Clipboard
+    const clip = await processAssistantQuery(
+      { text: 'Read what is on my clipboard and summarise it.' },
+      [],
+      BASE_CONFIG
+    );
+    expect(clip.actions[0].systemCommand?.command).toBe('read_clipboard');
+    expect(clip.actions[0].systemCommand?.target).toBe('summarise');
+
+    // BL-14: Save screenshot & export notes
+    expect(shouldCaptureScreenForQuery('Take a screenshot and save it to my Pictures folder.')).toBe(false);
+    const shot = await processAssistantQuery(
+      { text: 'Take a screenshot and save it to my Pictures folder.' },
+      [],
+      BASE_CONFIG
+    );
+    expect(shot.actions[0].systemCommand?.command).toBe('save_screenshot');
+    expect(shot.actions[0].systemCommand?.target).toBe('pictures');
+
+    const exp = await processAssistantQuery(
+      { text: 'Save my notes to a file on my Desktop.' },
+      [],
+      BASE_CONFIG
+    );
+    expect(exp.actions[0].systemCommand?.command).toBe('export_window');
+    expect(exp.actions[0].systemCommand?.target).toBe('desktop');
+
+    // BL-15: Lock PC
+    const lock = await processAssistantQuery({ text: 'Lock my computer.' }, [], BASE_CONFIG);
+    expect(lock.actions[0].systemCommand?.command).toBe('lock_pc');
+    expect(lock.actions[0].systemCommand?.target).toBe('lock');
+
+    // BL-16: Local file search
+    const findPdf = await processAssistantQuery(
+      { text: 'Find my latest PDF file in Downloads.' },
+      [],
+      BASE_CONFIG
+    );
+    expect(findPdf.actions[0].systemCommand?.command).toBe('find_files');
+    expect(findPdf.actions[0].systemCommand?.target).toBe('downloads|.pdf|');
+
+    // Visible page navLinks click-through (e.g. BBC News -> Scotland link instead of DuckDuckGo search)
+    const bbcNewsWin = makeWindow({
+      id: 'win-bbc-news',
+      type: 'web',
+      title: 'BBC News',
+      payload: {
+        kind: 'web',
+        url: 'https://www.bbc.co.uk/news',
+        pageLinks: [
+          {
+            text: 'Top headline story across the UK today',
+            url: 'https://www.bbc.co.uk/news/articles/c1111111111o',
+          },
+        ],
+        navLinks: [
+          { text: 'UK', url: 'https://www.bbc.co.uk/news/uk' },
+          { text: 'Scotland', url: 'https://www.bbc.co.uk/news/scotland' },
+          { text: 'Politics', url: 'https://www.bbc.co.uk/news/politics' },
+          { text: 'Business', url: 'https://www.bbc.co.uk/news/business' },
+        ],
+      },
+    });
+
+    const scot1 = await processAssistantQuery(
+      { text: 'Okay, focus on Scotland.' },
+      [bbcNewsWin],
+      BASE_CONFIG
+    );
+    expect(scot1.actions[0].action).toBe('update_window');
+    expect(scot1.actions[0].windowId).toBe('win-bbc-news');
+    expect(
+      scot1.actions[0].payload?.kind === 'web' && scot1.actions[0].payload.url
+    ).toBe('https://www.bbc.co.uk/news/scotland');
+
+    const scot2 = await processAssistantQuery(
+      { text: 'No, I just said Scotland, page.' },
+      [bbcNewsWin],
+      BASE_CONFIG
+    );
+    expect(
+      scot2.actions[0].payload?.kind === 'web' && scot2.actions[0].payload.url
+    ).toBe('https://www.bbc.co.uk/news/scotland');
+
+    const scot3 = await processAssistantQuery(
+      { text: 'Well, you can just open the Scotland page.' },
+      [bbcNewsWin],
+      BASE_CONFIG
+    );
+    expect(
+      scot3.actions[0].payload?.kind === 'web' && scot3.actions[0].payload.url
+    ).toBe('https://www.bbc.co.uk/news/scotland');
+
+    // Short title match on iPlayer ("Elvis"), stop-word filtering ("for" should not match unrelated headline), and meta-complaint guard
+    const iplayerWin = makeWindow({
+      id: 'win-iplayer',
+      type: 'web',
+      title: 'BBC iPlayer',
+      payload: {
+        kind: 'web',
+        url: 'https://www.bbc.co.uk/iplayer/search?q=Elvis',
+        pageLinks: [
+          {
+            text: '16:18 GMT 23 December Driving home for Christmas',
+            url: 'https://www.bbc.co.uk/news/live/christmas',
+          },
+          {
+            text: 'Elvis',
+            url: 'https://www.bbc.co.uk/iplayer/episode/m002elvis/elvis',
+          },
+        ],
+        navLinks: [
+          { text: 'BBC Homepage', url: 'https://www.bbc.co.uk/' },
+          { text: 'Films', url: 'https://www.bbc.co.uk/iplayer/browse/films' },
+        ],
+      },
+    });
+
+    const elvisClick = await processAssistantQuery(
+      { text: "There is one there, it's just called Elvis." },
+      [iplayerWin],
+      BASE_CONFIG
+    );
+    expect(
+      elvisClick.actions[0].payload?.kind === 'web' && elvisClick.actions[0].payload.url
+    ).toBe('https://www.bbc.co.uk/iplayer/episode/m002elvis/elvis');
+
+    // Meta-complaint should NOT click BBC Homepage
+    const complaint = await processAssistantQuery(
+      { text: 'So you open the BBC homepage rather than the Elvis film on BBC iPlayer.' },
+      [iplayerWin],
+      BASE_CONFIG
+    );
+    expect(
+      complaint.actions.some(
+        (a) => a.payload?.kind === 'web' && a.payload.url === 'https://www.bbc.co.uk/'
+      )
+    ).toBe(false);
+
+    // Hybrid routing: BBC iPlayer & Netflix -> signed-in desktop browser; BBC News full screen -> HUD maximised
+    const iplayerDirect = await processAssistantQuery(
+      { text: 'Yes, can you open the eyepower?' },
+      [],
+      BASE_CONFIG
+    );
+    expect(iplayerDirect.actions[0].systemCommand?.command).toBe('open_url');
+    expect(iplayerDirect.actions[0].systemCommand?.target).toBe('https://www.bbc.co.uk/iplayer');
+
+    const bbcNewsFull = await processAssistantQuery(
+      { text: 'Open BBC News full screen.' },
+      [],
+      BASE_CONFIG
+    );
+    expect(bbcNewsFull.actions[0].resize?.preset).toBe('maximize');
+
+    const iplayerShow = await processAssistantQuery(
+      { text: 'Watch Strike on BBC iPlayer.' },
+      [],
+      BASE_CONFIG
+    );
+    expect(iplayerShow.actions[0].systemCommand?.command).toBe('open_url');
+    expect(iplayerShow.actions[0].systemCommand?.target).toBe(
+      'https://www.bbc.co.uk/iplayer/search?q=Strike'
+    );
+
+    const iplayerAndFull = await processAssistantQuery(
+      { text: 'Can you open BBC iPlayer and full screen?' },
+      [],
+      BASE_CONFIG
+    );
+    expect(iplayerAndFull.actions[0].systemCommand?.command).toBe('open_url');
+    expect(iplayerAndFull.actions[1].systemCommand?.command).toBe('maximize_app');
+
+    const playInPage1 = await processAssistantQuery(
+      { text: 'OK, can you play it?' },
+      [iplayerWin],
+      BASE_CONFIG
+    );
+    expect(
+      playInPage1.actions[0].payload?.kind === 'web' &&
+        playInPage1.actions[0].payload.clickAction?.target
+    ).toBe('play');
+
+    const playInPage2 = await processAssistantQuery(
+      { text: "There's a play button on the page, can you not press that?" },
+      [iplayerWin],
+      BASE_CONFIG
+    );
+    expect(
+      playInPage2.actions[0].payload?.kind === 'web' &&
+        playInPage2.actions[0].payload.clickAction?.target
+    ).toBe('play');
+
+    const openInChrome = await processAssistantQuery(
+      { text: 'Play this in Chrome.' },
+      [iplayerWin],
+      BASE_CONFIG
+    );
+    expect(openInChrome.actions[0].systemCommand?.command).toBe('open_url');
+    expect(openInChrome.actions[0].systemCommand?.target).toBe(
+      'https://www.bbc.co.uk/iplayer/search?q=Elvis'
+    );
+  });
 });

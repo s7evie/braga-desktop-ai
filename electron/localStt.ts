@@ -12,7 +12,7 @@ export interface WhisperPaths {
 }
 
 const WHISPER_PROMPT =
-  'Braga, hey Braga, Stevie, webcam, telemetry, timer, full screen, maximise, single image, select one, show transcription history, Tynecastle Stadium, Edinburgh, Hearts, open, close, confirm, cancel.';
+  'Braga, hey Braga, Stevie, go back, go back a page, webcam, telemetry, timer, full screen, maximise, single image, select one, show transcription history, BBC iPlayer, iPlayer, Films, Elvis, Amandaland, Strike, The Running Grave, Series 1, Episode 1, Scotland, Scotland page, Edinburgh, Glasgow, UK, World, Business, Politics, Sport, Tynecastle Stadium, Hearts, open, close, confirm, cancel.';
 
 interface WhisperServerState {
   child: ChildProcess;

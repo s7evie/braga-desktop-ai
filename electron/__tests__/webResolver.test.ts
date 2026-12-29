@@ -3,9 +3,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildCandidateAlternatives,
   probeUrlHealth,
+  resolveIplayerEpisodeUrl,
+  resolveIplayerShowUrl,
   resolveSingleImageUrl,
   resolveWorkingWebUrl,
   sanitizeWebUrl,
+  shouldOpenInDesktopBrowser,
   verifyOrResolveWebUrl,
 } from '../webResolver';
 
@@ -43,7 +46,7 @@ describe('electron/webResolver (autonomous web error self-healing)', () => {
       title: 'Global Index Performance — MSN Money',
     });
     expect(alts.length).toBeGreaterThanOrEqual(2);
-    expect(alts.some((u) => u.includes('bbc.co.uk/news/business/market-data'))).toBe(true);
+    expect(alts.some((u) => u.includes('google.com/finance/markets/indexes'))).toBe(true);
     expect(alts.every((u) => !u.includes('investing.com'))).toBe(true);
   });
 
@@ -91,7 +94,7 @@ describe('electron/webResolver (autonomous web error self-healing)', () => {
       'Global Index Performance'
     );
 
-    expect(res.url).toBe('https://www.bbc.co.uk/news/business/market-data');
+    expect(res.url).toBe('https://www.google.com/finance/markets/indexes');
     expect(res.autoResolvedReason).toContain('auto-switched');
   });
 
@@ -178,6 +181,69 @@ describe('electron/webResolver (autonomous web error self-healing)', () => {
     const resolved = await resolveSingleImageUrl('Tynecastle Stadium');
     expect(resolved?.imageUrl).toBe(
       'https://upload.wikimedia.org/wikipedia/commons/Tynecastle_Park_2024.jpg'
+    );
+  });
+
+  it('routes signed-in and DRM portals to the desktop browser while keeping news/search inside HUD', () => {
+    expect(shouldOpenInDesktopBrowser('https://www.bbc.co.uk/iplayer')).toBe(true);
+    expect(shouldOpenInDesktopBrowser('https://www.bbc.co.uk/iplayer/episode/m002nzws/elvis')).toBe(true);
+    expect(shouldOpenInDesktopBrowser('https://www.netflix.com/browse')).toBe(true);
+    expect(shouldOpenInDesktopBrowser('https://mail.google.com/mail/u/0/')).toBe(true);
+    expect(shouldOpenInDesktopBrowser('https://www.bbc.co.uk/news/scotland')).toBe(false);
+    expect(shouldOpenInDesktopBrowser('https://www.bbc.co.uk/sport')).toBe(false);
+    expect(shouldOpenInDesktopBrowser('https://duckduckgo.com/?q=Edinburgh')).toBe(false);
+  });
+
+  it('resolves exact BBC iPlayer show slug over unrelated news clips mentioning the same word', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce({
+        ok: true,
+        text: async () =>
+          [
+            '<a href="/iplayer/episode/l005993p/miliband-says-uk-cant-support-us-strikes-on-cuba">News</a>',
+            '<a href="/iplayer/episodes/b093ypxy/strike">Strike</a>',
+            '<a href="/iplayer/episode/m001wm1x/miners-strike-a-frontline-story">Miners</a>',
+          ].join(''),
+      })
+    );
+
+    const res = await resolveIplayerShowUrl('Strike');
+    expect(res.url).toBe('https://www.bbc.co.uk/iplayer/episodes/b093ypxy/strike');
+    expect(res.matchedSlug).toBe('strike');
+  });
+
+  it('does not falsely match generic phrases to unrelated shows and resolves series episode links cleanly', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce({
+        ok: true,
+        text: async () =>
+          '<a href="/iplayer/episodes/b006mj59/top-gear">Top Gear</a>',
+      })
+    );
+    const noFalseHit = await resolveIplayerShowUrl('See You At The Top');
+    expect(noFalseHit.url).toBe(
+      'https://www.bbc.co.uk/iplayer/search?q=See%20You%20At%20The%20Top'
+    );
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce({
+        ok: true,
+        text: async () =>
+          [
+            '<a href="/iplayer/episode/b093vftv/strike-the-cuckoos-calling-episode-1">Ep 1</a>',
+            '<a href="/iplayer/episode/b093vg07/strike-the-cuckoos-calling-episode-2">Ep 2</a>',
+          ].join(''),
+      })
+    );
+    const ep1 = await resolveIplayerEpisodeUrl(
+      'https://www.bbc.co.uk/iplayer/episodes/b093ypxy/strike',
+      1
+    );
+    expect(ep1).toBe(
+      'https://www.bbc.co.uk/iplayer/episode/b093vftv/strike-the-cuckoos-calling-episode-1'
     );
   });
 });

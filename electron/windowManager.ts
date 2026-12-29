@@ -134,6 +134,21 @@ export class WindowManager {
     }
   }
 
+  unpinAllInsightWindows(): void {
+    let changed = false;
+    for (const [id, entry] of this.windows.entries()) {
+      if (entry.record.pinned && !entry.browserWindow.isDestroyed()) {
+        entry.browserWindow.setAlwaysOnTop(false);
+        entry.record = { ...entry.record, pinned: false, updatedAt: Date.now() };
+        this.notifySingleWindow(id);
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.broadcastRegistry();
+    }
+  }
+
   private defaultSizeForType(type: InsightWindowType): { width: number; height: number } {
     switch (type) {
       case 'chart':
@@ -264,10 +279,41 @@ export class WindowManager {
     const entry = this.windows.get(id);
     if (!entry) return null;
 
+    const prevPayload = entry.record.payload;
+    let nextPayload = payload;
+    if (prevPayload.kind === 'web' && payload.kind === 'web') {
+      if (payload.url && payload.url !== prevPayload.url && !payload.previousUrl) {
+        nextPayload = {
+          ...payload,
+          previousUrl: prevPayload.url,
+        };
+      } else if (payload.url === prevPayload.url) {
+        // Preserve indexed pageLinks, pageTitle, pageTextExcerpt, and back-navigation history on same-URL updates
+        nextPayload = {
+          ...payload,
+          pageTitle: payload.pageTitle ?? prevPayload.pageTitle,
+          pageLinks:
+            payload.pageLinks !== undefined
+              ? payload.pageLinks
+              : prevPayload.pageLinks,
+          navLinks:
+            payload.navLinks !== undefined
+              ? payload.navLinks
+              : prevPayload.navLinks,
+          pageTextExcerpt:
+            payload.pageTextExcerpt !== undefined
+              ? payload.pageTextExcerpt
+              : prevPayload.pageTextExcerpt,
+          previousUrl: payload.previousUrl ?? prevPayload.previousUrl,
+          zoomFactor: payload.zoomFactor ?? prevPayload.zoomFactor,
+        };
+      }
+    }
+
     entry.record = {
       ...entry.record,
       title: newTitle || entry.record.title,
-      payload,
+      payload: nextPayload,
       updatedAt: Date.now(),
     };
 
@@ -766,6 +812,7 @@ export class WindowManager {
   applyToolActions(actions: ToolActionInstruction[]): string[] {
     const affectedIds: string[] = [];
     let spawnedCount = 0;
+    let maximizedAny = false;
 
     for (const act of actions) {
       if (act.action === 'spawn_window' && act.windowType) {
@@ -776,6 +823,10 @@ export class WindowManager {
         );
         affectedIds.push(created.id);
         spawnedCount += 1;
+        if (act.resize) {
+          this.resizeWindow(created.id, act.resize);
+          if (act.resize.preset === 'maximize') maximizedAny = true;
+        }
       } else if (act.action === 'update_window' && act.windowId && act.payload) {
         const updated = this.updateWindow(act.windowId, act.payload, act.title);
         if (updated) affectedIds.push(updated.id);
@@ -785,6 +836,7 @@ export class WindowManager {
       } else if (act.action === 'resize_window' && act.windowId && act.resize) {
         const resized = this.resizeWindow(act.windowId, act.resize);
         if (resized) affectedIds.push(resized.id);
+        if (act.resize.preset === 'maximize') maximizedAny = true;
       } else if (act.action === 'position_window' && act.windowId && act.position) {
         const moved = this.positionWindow(act.windowId, act.position);
         if (moved) affectedIds.push(moved.id);
@@ -794,7 +846,7 @@ export class WindowManager {
     }
 
     // Automatically tile when spawning multiple windows at once or filling clean layout
-    if (spawnedCount >= 2 || (spawnedCount === 1 && this.windows.size === 2)) {
+    if (!maximizedAny && (spawnedCount >= 2 || (spawnedCount === 1 && this.windows.size === 2))) {
       this.arrangeWindows('tile');
     }
 

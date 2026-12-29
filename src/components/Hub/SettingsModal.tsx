@@ -57,6 +57,10 @@ export function SettingsModal({
   const [speechRate, setSpeechRate] = useState(config.speechRate);
   const [globalShortcut, setGlobalShortcut] = useState(config.globalShortcut);
   const [alwaysOnTopHub, setAlwaysOnTopHub] = useState(config.alwaysOnTopHub);
+  const [calendarIcsUrl, setCalendarIcsUrl] = useState(config.calendarIcsUrl || '');
+  const [mailProvider, setMailProvider] = useState<'gmail' | 'outlook'>(
+    config.mailProvider === 'outlook' ? 'outlook' : 'gmail'
+  );
   const [saving, setSaving] = useState(false);
   const [testingVoice, setTestingVoice] = useState(false);
   const [showKey, setShowKey] = useState(false);
@@ -88,6 +92,8 @@ export function SettingsModal({
       speechRate,
       globalShortcut,
       alwaysOnTopHub,
+      calendarIcsUrl,
+      mailProvider,
     });
     setSaving(false);
     onClose();
@@ -509,6 +515,40 @@ export function SettingsModal({
               value={globalShortcut}
               onChange={(e) => setGlobalShortcut(e.target.value)}
             />
+          </div>
+
+          <div className="field-group">
+            <label className="field-label" htmlFor="calendar-ics-input">
+              Calendar Feed URL / Local .ics Path (Optional)
+            </label>
+            <input
+              id="calendar-ics-input"
+              type="text"
+              className="field-input"
+              placeholder="Private Google / Outlook .ics URL or local file path"
+              value={calendarIcsUrl}
+              onChange={(e) => setCalendarIcsUrl(e.target.value)}
+            />
+            <span className="field-hint">
+              Paste a private .ics link to ask “What meetings do I have today?” directly by voice.
+            </span>
+          </div>
+
+          <div className="field-group">
+            <label className="field-label" htmlFor="mail-provider-select">
+              Preferred Webmail (Email Shortcuts)
+            </label>
+            <select
+              id="mail-provider-select"
+              className="field-select"
+              value={mailProvider}
+              onChange={(e) =>
+                setMailProvider(e.target.value as 'gmail' | 'outlook')
+              }
+            >
+              <option value="gmail">Gmail (mail.google.com)</option>
+              <option value="outlook">Outlook (outlook.live.com)</option>
+            </select>
           </div>
 
           {isElectron && (

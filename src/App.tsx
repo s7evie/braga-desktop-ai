@@ -288,6 +288,9 @@ export function App() {
     (res: AskAssistantResponse) => {
       refreshHistory();
       if (res.ignored) return;
+      if (res.updatedConfig) {
+        setConfig(res.updatedConfig);
+      }
       setWindows(res.windows);
       if (res.openHistoryDrawer) {
         setHistoryOpen(true);
@@ -306,10 +309,14 @@ export function App() {
       if (res.wakeActivated) {
         pendingAutoListenRef.current = true;
       }
+      const effectiveVoiceEnabled =
+        res.updatedConfig?.voiceOutputEnabled ?? config.voiceOutputEnabled;
+      const effectiveSpeechRate =
+        res.updatedConfig?.speechRate ?? config.speechRate;
       if (res.spokenReply) {
         speak(res.spokenReply, {
-          enabled: config.voiceOutputEnabled,
-          rate: config.speechRate,
+          enabled: effectiveVoiceEnabled,
+          rate: effectiveSpeechRate,
           ttsAudioBase64: res.ttsAudioBase64,
           ttsMimeType: res.ttsMimeType,
         });

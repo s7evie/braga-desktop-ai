@@ -1,18 +1,30 @@
 import { ExternalLink, Globe, RotateCw, ShieldAlert } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { getVoxDesk } from '../../services/voxdeskBridge';
-import type { WebPayload } from '../../types/assistant';
+import type { WebPageLink, WebPayload } from '../../types/assistant';
+import {
+  type DismissedOverlayResult,
+  WEBVIEW_POPUP_CLEANER_SCRIPT,
+} from '../../utils/webPopupCleaner';
 
 interface WebWindowViewProps {
   title?: string;
   payload: WebPayload;
   onUpdateUrl?: (nextUrl: string) => void;
+  onUpdatePageMeta?: (meta: {
+    pageTitle?: string;
+    pageLinks: WebPageLink[];
+    navLinks?: WebPageLink[];
+    pageTextExcerpt?: string;
+  }) => void;
 }
 
 interface ElectronWebviewElement extends HTMLElement {
   src: string;
   executeJavaScript?: (code: string) => Promise<unknown>;
   getURL?: () => string;
+  reload?: () => void;
+  setZoomFactor?: (factor: number) => void;
 }
 
 const RUNTIME_ERROR_TEXT_PATTERN =
@@ -51,7 +63,88 @@ function normaliseUrl(raw: string): string {
   return withProto;
 }
 
-export function WebWindowView({ title, payload, onUpdateUrl }: WebWindowViewProps) {
+const EXTRACT_PAGE_LINKS_JS = `(() => {
+  const boilerSkip = /^(skip to.*|sign in|register|log in|login|menu|search|privacy|cookies?|terms|accessibility|contact.*|about.*|help|more|close|back to top|subscribe|advertise|do not share.*|your account|bbc homepage)$/i;
+  const seen = new Set();
+  const candidates = [];
+  const anchors = Array.from(document.querySelectorAll('main a[href], article a[href], [role="main"] a[href], h1 a[href], h2 a[href], h3 a[href], a[href]'));
+  const curBase = (location.href || '').split('#')[0];
+  for (const a of anchors) {
+    const href = a.href || '';
+    if (!/^https?:\\/\\//i.test(href)) continue;
+    if (href.includes('#') && href.split('#')[0] === curBase) continue;
+    if (/\\/(account|signin|login|register|privacy|cookies|accessibility|usingthebbc|contact)\\b/i.test(href)) continue;
+    const rect = a.getBoundingClientRect();
+    if (!rect || rect.width < 30 || rect.height < 12) continue;
+    const inNav = Boolean(a.closest('nav, header, footer, [role="navigation"]'));
+    if (inNav) continue;
+    const rawText = (a.innerText || a.textContent || a.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
+    const imgAlt = !rawText ? (a.querySelector('img[alt]')?.getAttribute('alt') || '').trim() : '';
+    const text = (rawText || imgAlt).slice(0, 140);
+    if (text.length < 3 || text.length > 220 || boilerSkip.test(text)) continue;
+    if (seen.has(href)) continue;
+    seen.add(href);
+    const inH1 = Boolean(a.closest('h1') || a.querySelector('h1'));
+    const inH2 = Boolean(a.closest('h2') || a.querySelector('h2'));
+    const inH3 = Boolean(a.closest('h3') || a.querySelector('h3'));
+    const inMain = Boolean(a.closest('main, article, [role="main"]'));
+    const isContentUrl = /\\/(articles?|news|story|stories|sport|business|live|episode|episodes|brand|programme|watch|202\\d)\\//i.test(href);
+    const fontSize = parseFloat(getComputedStyle(a).fontSize || '14') || 14;
+    let score = 0;
+    if (inMain) score += 30;
+    if (isContentUrl) score += 28;
+    if (inH1) score += 50;
+    else if (inH2) score += 35;
+    else if (inH3) score += 22;
+    score += Math.min(35, fontSize);
+    if (rect.top >= 0 && rect.top < 950) score += 25;
+    if (rect.top < 0) score -= 20;
+    score -= Math.min(40, Math.max(0, rect.top) / 100);
+    candidates.push({ text, url: href, score });
+  }
+  candidates.sort((a, b) => b.score - a.score);
+
+  // Separately index visible header/nav section links (e.g. Scotland, UK, World, Business, Politics, Films, Sport)
+  const navSeen = new Set();
+  const navCandidates = [];
+  const navAnchors = Array.from(document.querySelectorAll('nav a[href], header a[href], [role="navigation"] a[href]'));
+  for (const a of navAnchors) {
+    const href = a.href || '';
+    if (!/^https?:\\/\\//i.test(href)) continue;
+    if (href.includes('#') && href.split('#')[0] === curBase) continue;
+    if (/\\/(account|signin|login|register|privacy|cookies|accessibility|usingthebbc|contact)\\b/i.test(href)) continue;
+    const rect = a.getBoundingClientRect();
+    if (!rect || rect.width < 14 || rect.height < 10) continue;
+    const text = (a.innerText || a.textContent || '').replace(/\\s+/g, ' ').trim();
+    if (text.length < 2 || text.length > 36 || boilerSkip.test(text)) continue;
+    const key = text.toLowerCase();
+    if (navSeen.has(key)) continue;
+    navSeen.add(key);
+    let score = 40;
+    if (rect.top >= 0 && rect.top < 450) score += 25;
+    navCandidates.push({ text, url: href, score });
+  }
+  navCandidates.sort((a, b) => b.score - a.score);
+
+  const paras = Array.from(document.querySelectorAll('article p, main p, [role="main"] p'))
+    .map((p) => (p.innerText || p.textContent || '').replace(/\\s+/g, ' ').trim())
+    .filter((t) => t.length >= 35)
+    .slice(0, 12);
+  const pageTextExcerpt = paras.join(' ').slice(0, 2200);
+  return {
+    pageTitle: (document.title || '').trim().slice(0, 120),
+    links: candidates.slice(0, 36).map(({ text, url }) => ({ text, url })),
+    navLinks: navCandidates.slice(0, 32).map(({ text, url }) => ({ text, url })),
+    pageTextExcerpt,
+  };
+})()`;
+
+export function WebWindowView({
+  title,
+  payload,
+  onUpdateUrl,
+  onUpdatePageMeta,
+}: WebWindowViewProps) {
   const voxdesk = getVoxDesk();
   const propUrl = normaliseUrl(payload.url || 'https://www.bbc.co.uk');
   const [syncedPropUrl, setSyncedPropUrl] = useState(propUrl);
@@ -66,6 +159,15 @@ export function WebWindowView({ title, payload, onUpdateUrl }: WebWindowViewProp
   const webviewRef = useRef<ElectronWebviewElement | null>(null);
   const attemptedUrlsRef = useRef<string[]>([propUrl]);
   const healingInFlightRef = useRef(false);
+  const lastScrollNonceRef = useRef<number>(payload.scrollAction?.nonce ?? 0);
+  const lastReloadNonceRef = useRef<number>(payload.reloadNonce ?? 0);
+  const lastCleanNonceRef = useRef<number>(payload.cleanPopupsNonce ?? 0);
+  const lastClickNonceRef = useRef<number>(payload.clickAction?.nonce ?? 0);
+  const onUpdatePageMetaRef = useRef(onUpdatePageMeta);
+
+  useEffect(() => {
+    onUpdatePageMetaRef.current = onUpdatePageMeta;
+  }, [onUpdatePageMeta]);
 
   // Sync in-place whenever Braga navigates this open web window via update_window
   if (propUrl !== syncedPropUrl) {
@@ -155,6 +257,62 @@ export function WebWindowView({ title, payload, onUpdateUrl }: WebWindowViewProp
       void attemptAutoHeal(failed, reason);
     };
 
+    const cleanupTimers: number[] = [];
+
+    const indexVisibleLinks = (currentUrl: string) => {
+      if (!el.executeJavaScript) return;
+      void el
+        .executeJavaScript(EXTRACT_PAGE_LINKS_JS)
+        .then((meta) => {
+          const parsed = meta as {
+            pageTitle?: string;
+            links?: WebPageLink[];
+            navLinks?: WebPageLink[];
+            pageTextExcerpt?: string;
+          } | null;
+          if (parsed && Array.isArray(parsed.links)) {
+            onUpdatePageMetaRef.current?.({
+              pageTitle: parsed.pageTitle,
+              pageLinks: parsed.links,
+              navLinks: Array.isArray(parsed.navLinks) ? parsed.navLinks : undefined,
+              pageTextExcerpt: parsed.pageTextExcerpt,
+            });
+            void voxdesk.logUatEvent?.('webview', 'page_links_indexed', {
+              url: currentUrl,
+              count: parsed.links.length,
+              navCount: Array.isArray(parsed.navLinks) ? parsed.navLinks.length : 0,
+              topHeadline: parsed.links[0]?.text,
+            });
+          }
+        })
+        .catch(() => {});
+    };
+
+    const runPopupCleanupPass = (currentUrl: string) => {
+      if (!el.executeJavaScript) return;
+      void el
+        .executeJavaScript(WEBVIEW_POPUP_CLEANER_SCRIPT)
+        .then((res) => {
+          const dismissed = res as DismissedOverlayResult | null;
+          if (!dismissed) return;
+          const verb =
+            dismissed.action === 'cookie_rejected'
+              ? 'Rejected additional cookies'
+              : 'Dismissed pop-up';
+          setStatusNotice(`${verb} (“${dismissed.label}”)`);
+          void voxdesk.logUatEvent?.('webview', dismissed.action, {
+            url: currentUrl,
+            label: dismissed.label,
+          });
+          // Re-index page headlines once the blocking overlay is gone
+          const reindexTimer = window.setTimeout(() => {
+            indexVisibleLinks(currentUrl);
+          }, 350);
+          cleanupTimers.push(reindexTimer);
+        })
+        .catch(() => {});
+    };
+
     const onFinishLoad = () => {
       if (!el.executeJavaScript) return;
       void el
@@ -179,6 +337,13 @@ export function WebWindowView({ title, payload, onUpdateUrl }: WebWindowViewProp
               url: current,
               textLength: text.length,
             });
+            indexVisibleLinks(current);
+            // Multi-pass cleanup catches immediate and slow-hydrating JS cookie/login banners
+            cleanupTimers.push(
+              window.setTimeout(() => runPopupCleanupPass(current), 300),
+              window.setTimeout(() => runPopupCleanupPass(current), 1500),
+              window.setTimeout(() => runPopupCleanupPass(current), 3500)
+            );
           }
         })
         .catch(() => {});
@@ -187,10 +352,219 @@ export function WebWindowView({ title, payload, onUpdateUrl }: WebWindowViewProp
     el.addEventListener('did-fail-load', onFailLoad);
     el.addEventListener('did-finish-load', onFinishLoad);
     return () => {
+      cleanupTimers.forEach((t) => window.clearTimeout(t));
       el.removeEventListener('did-fail-load', onFailLoad);
       el.removeEventListener('did-finish-load', onFinishLoad);
     };
   }, [activeUrl, attemptAutoHeal, reloadNonce, voxdesk]);
+
+  // Execute smooth voice scrolling inside the <webview> without reloading the page
+  useEffect(() => {
+    const scrollAct = payload.scrollAction;
+    if (!scrollAct || scrollAct.nonce === lastScrollNonceRef.current) return;
+    lastScrollNonceRef.current = scrollAct.nonce;
+    if (!voxdesk.isElectron) return;
+    const el = webviewRef.current;
+    if (!el?.executeJavaScript) return;
+
+    const scrollJs =
+      scrollAct.direction === 'top'
+        ? 'window.scrollTo({ top: 0, behavior: "smooth" }); true;'
+        : scrollAct.direction === 'bottom'
+          ? 'window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "smooth" }); true;'
+          : scrollAct.direction === 'up'
+            ? 'window.scrollBy({ top: -Math.round(window.innerHeight * 0.78), behavior: "smooth" }); true;'
+            : 'window.scrollBy({ top: Math.round(window.innerHeight * 0.78), behavior: "smooth" }); true;';
+
+    void el
+      .executeJavaScript(scrollJs)
+      .then(() => {
+        void voxdesk.logUatEvent?.('webview', 'scrolled', {
+          url: el.getURL?.() || activeUrl,
+          direction: scrollAct.direction,
+        });
+        // Re-index visible headlines after scroll settles so newly visible stories are voice-clickable
+        window.setTimeout(() => {
+          if (!el.executeJavaScript) return;
+          void el
+            .executeJavaScript(EXTRACT_PAGE_LINKS_JS)
+            .then((meta) => {
+              const parsed = meta as {
+                pageTitle?: string;
+                links?: WebPageLink[];
+                navLinks?: WebPageLink[];
+                pageTextExcerpt?: string;
+              } | null;
+              if (parsed && Array.isArray(parsed.links)) {
+                onUpdatePageMetaRef.current?.({
+                  pageTitle: parsed.pageTitle,
+                  pageLinks: parsed.links,
+                  navLinks: Array.isArray(parsed.navLinks) ? parsed.navLinks : undefined,
+                  pageTextExcerpt: parsed.pageTextExcerpt,
+                });
+              }
+            })
+            .catch(() => {});
+        }, 450);
+      })
+      .catch(() => {});
+  }, [activeUrl, payload.scrollAction, voxdesk]);
+
+  // Voice-triggered webpage reload (BL-09)
+  useEffect(() => {
+    const nonce = payload.reloadNonce;
+    if (!nonce || nonce === lastReloadNonceRef.current) return;
+    lastReloadNonceRef.current = nonce;
+    if (voxdesk.isElectron && webviewRef.current?.reload) {
+      webviewRef.current.reload();
+    } else {
+      setReloadNonce((n) => n + 1);
+    }
+  }, [payload.reloadNonce, voxdesk.isElectron]);
+
+  // Voice-triggered webpage zoom (BL-09)
+  useEffect(() => {
+    if (typeof payload.zoomFactor !== 'number') return;
+    if (voxdesk.isElectron && webviewRef.current?.setZoomFactor) {
+      const clamped = Math.max(0.5, Math.min(2.5, payload.zoomFactor));
+      webviewRef.current.setZoomFactor(clamped);
+    }
+  }, [payload.zoomFactor, voxdesk.isElectron]);
+
+  // Voice-triggered in-page button / media play clicker inside the <webview>
+  useEffect(() => {
+    const clickAct = payload.clickAction;
+    if (!clickAct || clickAct.nonce === lastClickNonceRef.current) return;
+    lastClickNonceRef.current = clickAct.nonce;
+    if (!voxdesk.isElectron) return;
+    const el = webviewRef.current;
+    if (!el?.executeJavaScript) return;
+
+    const targetJson = JSON.stringify(clickAct.target.trim().toLowerCase());
+    const clickJs = `(() => {
+      const target = ${targetJson};
+      const collect = (root, out) => {
+        const els = root.querySelectorAll('button, a[href], [role="button"], input[type="button"], input[type="submit"], [data-bbc-content-label]');
+        for (const node of els) out.push(node);
+        const all = root.querySelectorAll('*');
+        for (const node of all) {
+          if (node.shadowRoot) collect(node.shadowRoot, out);
+        }
+      };
+      const isVisible = (node) => {
+        const r = node.getBoundingClientRect();
+        if (!r || r.width < 12 || r.height < 12) return false;
+        const st = getComputedStyle(node);
+        return st.visibility !== 'hidden' && st.display !== 'none' && parseFloat(st.opacity || '1') > 0.05;
+      };
+      const labelOf = (node) =>
+        (node.getAttribute('aria-label') || node.getAttribute('title') || node.innerText || node.textContent || node.getAttribute('data-bbc-content-label') || '')
+          .replace(/\\s+/g, ' ')
+          .trim();
+
+      const nodes = [];
+      collect(document, nodes);
+
+      let chosen = null;
+      let bestScore = 0;
+
+      if (target === 'play') {
+        for (const n of nodes) {
+          if (!isVisible(n)) continue;
+          const lbl = labelOf(n);
+          const lower = lbl.toLowerCase();
+          const cls = (typeof n.className === 'string' ? n.className : '').toLowerCase();
+          const href = (n.getAttribute('href') || '').toLowerCase();
+          let score = 0;
+          if (/^(play|watch|watch now|watch from start|start watching|resume|play episode|play film)$/i.test(lower)) score = 100;
+          else if (/\\b(play|watch now|start watching|watch from start|resume)\\b/i.test(lower) && lower.length < 48) score = 80;
+          else if (/play-cta|play-button|play_button|play-icon|cta--play/i.test(cls) || /\\/playback\\//i.test(href)) score = 70;
+          if (score > bestScore) {
+            bestScore = score;
+            chosen = { node: n, label: lbl || 'Play' };
+          }
+        }
+        if (chosen) {
+          chosen.node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          chosen.node.click();
+          return { clicked: true, label: chosen.label };
+        }
+        const vid = document.querySelector('video');
+        if (vid) {
+          vid.play().catch(() => {});
+          return { clicked: true, label: 'Video Playback' };
+        }
+        return { clicked: false, label: 'Play' };
+      }
+
+      if (target === 'pause') {
+        const vid = document.querySelector('video');
+        if (vid && !vid.paused) {
+          vid.pause();
+          return { clicked: true, label: 'Pause Video' };
+        }
+      }
+
+      for (const n of nodes) {
+        if (!isVisible(n)) continue;
+        const lbl = labelOf(n);
+        const lower = lbl.toLowerCase();
+        if (!lower || lower.length > 80) continue;
+        let score = 0;
+        if (lower === target) score = 100;
+        else if (lower.startsWith(target + ' ') || lower.includes(target)) score = 70;
+        if (score > bestScore) {
+          bestScore = score;
+          chosen = { node: n, label: lbl };
+        }
+      }
+      if (chosen) {
+        chosen.node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        chosen.node.click();
+        return { clicked: true, label: chosen.label };
+      }
+      return { clicked: false, label: target };
+    })()`;
+
+    void el
+      .executeJavaScript(clickJs)
+      .then((res) => {
+        const out = res as { clicked?: boolean; label?: string } | null;
+        if (out?.clicked) {
+          setStatusNotice(`Clicked “${out.label || clickAct.target}”`);
+        } else {
+          setStatusNotice(
+            `Could not find a visible “${clickAct.target}” button (try external browser button top-right for DRM video)`
+          );
+        }
+        void voxdesk.logUatEvent?.('webview', 'element_clicked', {
+          url: el.getURL?.() || activeUrl,
+          target: clickAct.target,
+          clicked: Boolean(out?.clicked),
+          label: out?.label,
+        });
+      })
+      .catch(() => {});
+  }, [activeUrl, payload.clickAction, voxdesk]);
+
+  // Voice-triggered manual cookie rejection / popup dismissal (BL-09)
+  useEffect(() => {
+    const nonce = payload.cleanPopupsNonce;
+    if (!nonce || nonce === lastCleanNonceRef.current) return;
+    lastCleanNonceRef.current = nonce;
+    if (!voxdesk.isElectron || !webviewRef.current?.executeJavaScript) return;
+    void webviewRef.current
+      .executeJavaScript(WEBVIEW_POPUP_CLEANER_SCRIPT)
+      .then((res) => {
+        const dismissed = res as DismissedOverlayResult | null;
+        if (dismissed) {
+          setStatusNotice(`Cleared overlay (“${dismissed.label}”)`);
+        } else {
+          setStatusNotice('No dismissible cookie banner or pop-up detected.');
+        }
+      })
+      .catch(() => {});
+  }, [payload.cleanPopupsNonce, voxdesk.isElectron]);
 
   return (
     <div className="web-window-shell">

@@ -6,7 +6,7 @@
 - **Stack:** Electron 35, React 19, TypeScript 7, Vite 8, esbuild, Vitest 5 + React Testing Library + jsdom, oxlint.
 
 ## 2. User Preferences (Stevie)
-- **Addressing the user:** The user's name is **Stevie**. Never address the user as *"sir"*, *"ma'am"*, or any formal title — address them naturally as **Stevie**.
+- **Addressing the user:** The user's name is **Stevie**. Never address the user as *"sir"*, *"ma'am"*, or any formal title. Use the name **Stevie** sparingly and naturally (e.g., launch welcome or timer alerts) — do NOT append *"Stevie"* to every routine reply.
 - **Language:** Always use **UK English (`en-GB`)** across UI copy, AI system prompts, speech recognition (`rec.lang = 'en-GB'`), TTS (`utterance.lang = 'en-GB'`), and demo payloads (e.g., *levelised*, *data centre*, *minimise*, *organise*, *initialising*, *serialisation*).
 - **Voice:** Prefer a natural **Scottish neural voice** — currently **Piper TTS (`en_GB-alba-medium`)** running 100% locally and offline (~90ms, \$0) at **1.25x** default playback speed (`speechRate: 1.25`, `configVersion: 6`). Cloud Scottish neural options (`gemini-2.5-flash-preview-tts`, OpenAI `gpt-4o-mini-tts`) and `en-GB` system fallback are also supported.
 - **Launch welcome:** Braga greets Stevie with a time-aware UK English spoken + visual welcome on HUD launch (`autoplay-policy=no-user-gesture-required` in `electron/main.ts`). Never fire the welcome inside standalone `#/window/:id` insight windows.
@@ -43,13 +43,14 @@ Braga runs completely locally with zero API quota or cloud cost by default (`pro
   - `code` (`CodeWindowView.tsx`): Line-numbered code, highlights, clipboard copy.
   - `notes` (`NotesWindowView.tsx`): Interactive checklist + persistent scratchpad.
   - `webcam` (`WebcamWindowView.tsx`): Live camera feed, camera selector, mirror/freeze/PNG snapshot, and **"Ask Braga"** Vision frame analysis.
-  - `web` (`WebWindowView.tsx`): Embedded live browser (`<webview>` in Electron, `<iframe>` in browser preview) with URL bar, reload, and external launch.
-  - `telemetry` (`TelemetryWindowView.tsx`): Live PC CPU sparkline, RAM, drives (`C:`, `E:`), uptime, and network interfaces (`electron/systemTelemetry.ts`). Also feeds live `CPU%` / `RAM%` onto the HUD side rails.
-  - `timer` (`TimerWindowView.tsx`): Live countdown timers & stopwatch with Web Audio chime and spoken Scottish completion alert.
-- **Desktop & Intelligence Capabilities:**
+  - `web` (`WebWindowView.tsx`): Embedded live browser (`<webview>` in Electron, `<iframe>` in browser preview) with URL bar, reload, external launch, automatic HTTP 403/JSON self-healing (`electron/webResolver.ts`), Wikimedia high-res single-photo full-bleed viewer, live visible headline/link & article body indexing (`pageLinks`, `pageTextExcerpt`, `previousUrl` back navigation, smooth voice scrolling, reload, zoom in/out/reset, read-aloud), and automatic + voice-triggered cookie-rejection & dismissible login pop-up cleaner (`src/utils/webPopupCleaner.ts` + main-process subframe sweep).
+  - `telemetry` (`TelemetryWindowView.tsx`): Live PC CPU sparkline, RAM, **NVIDIA RTX GPU** (`nvidia-smi` temp °C, VRAM GB, load %, power W), **top RAM processes**, drives (`C:`, `E:`), uptime, and network interfaces (`electron/systemTelemetry.ts`). Also feeds live `CPU%` / `RAM%` onto the HUD side rails and answers live spoken GPU/RAM questions (`electron/liveTools.ts`).
+  - `timer` (`TimerWindowView.tsx`): Multi-timer parsing (*"5 min tea and 20 min oven"*), wall-clock & relative reminders (*"Remind me at 5pm to..."*), and stopwatch with Web Audio chime and spoken Scottish completion alert.
+- **Desktop, Live Tools & Intelligence Capabilities:**
+  - **Live zero-key local tools (`electron/liveTools.ts`):** Spoken live **Open-Meteo weather** (°C/mph), **Yahoo Finance v8 market quotes** (FTSE 100/250, S&P 500, Nasdaq, Dow, GBP/USD, BTC, NVDA, AAPL, TSLA, Gold), live RTX GPU / top RAM spoken diagnostics, **RFC 5545 `.ics` calendar parser** (`calendarIcsUrl` in Settings, with web fallback), and configurable Gmail/Outlook webmail inbox opening.
   - **Multi-turn conversation memory:** Rolling 16-turn history in `electron/main.ts` and `voxdeskBridge.ts` with **`MEM [N]`** clear button in HUD.
   - **Screen awareness:** On-demand 720p JPEG capture via `desktopCapturer` (`electron/screenCapture.ts`), triggered by *"Look at my screen"* or the Monitor button.
-  - **Safe Windows system control:** Strictly allowlisted `launch_app`, `close_app` (never kills `explorer.exe`), `open_folder`, `open_url` (HTTP/HTTPS only), and `media_control` (`electron/systemControl.ts`).
+  - **Safe Windows system control (`electron/systemControl.ts`):** Strictly allowlisted `launch_app`, `focus_app`, `maximize_app` (unpins blocking Braga cards first), `close_app` (never kills `explorer.exe`), `spotify_search` (`spotify:search:<query>`), `open_folder`, `open_url` (HTTP/HTTPS only), `media_control` (`play_pause`, `next_track`, `prev_track`, volume/mute), `lock_pc` (`LockWorkStation`), `save_screenshot` (Pictures/Desktop/Documents), `export_window` (Notes/Code/Research to disk), `find_files` (newest-first search inside allowlisted folders), `read_clipboard` (read/summarise/grammar polish), and `update_config` (voice toggle for Always Listening, Keyword mode, speech pace, self-mute, and HUD pinning).
   - **Spatial window control:** `resize_window` (percentage scaling & presets + titlebar Maximise/Restore) and `position_window` (19 snap zones: halves, quadrants, thirds, two-thirds, centre, maximise, 4 PiP corners; multi-monitor moves via `screen.getAllDisplays()`; relative nudges; pin/unpin), plus `arrange_windows` (`tile`, `cascade`, `sideBySide`, `topBottom`, `focusLeft`, `swap`, `minimizeAll`, `closeAll`).
   - **Hands-free wake word:** Passive RMS monitor with 0.5s pre-roll (`src/hooks/useWakeWord.ts`), filtered offline via Whisper.
 
@@ -61,8 +62,9 @@ Braga runs completely locally with zero API quota or cloud cost by default (`pro
 5. **Gitignored local binaries:** `resources/piper/` (~82 MB) and `resources/whisper/` (~150 MB) are intentionally gitignored.
 
 ## 6. Verification & Run Commands (from `braga-desktop-ai/`)
-- `npm test` — Vitest suite (**17 files, 84 tests**, including live Piper TTS, CUDA warm `whisper-server`, web/photo resolver, JSONL history store, and History drawer tests).
+- `npm test` — Vitest suite (**19 files, 98 tests**, including live Piper TTS, CUDA warm `whisper-server`, live weather/market/ICS tools, safe file search/export, web/photo resolver, cookie/popup cleaner, JSONL history store, and all P0–P2 fast-paths).
 - `npm run typecheck` — `tsc -b && tsc --noEmit -p tsconfig.electron.json`.
 - `npm run lint` — `oxlint` (keep at 0 warnings, 0 errors).
 - `npm run build` — Full typecheck + Vite renderer build + esbuild Electron main/preload bundle.
+- `npm run eval:live` — 71-scenario live evaluation suite against LM Studio + live local tools (**70/71 PASS, 1 PARTIAL, 0 FAIL, 0 GAP**).
 - Launch built Electron app: `.\node_modules\.bin\electron.cmd .` (or `npm run electron:dev` for hot reload).

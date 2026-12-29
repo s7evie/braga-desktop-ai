@@ -98,6 +98,11 @@ export interface WebcamPayload {
   autoAnalysePrompt?: string;
 }
 
+export interface WebPageLink {
+  text: string;
+  url: string;
+}
+
 export interface WebPayload {
   kind: 'web';
   url: string;
@@ -105,6 +110,22 @@ export interface WebPayload {
   autoResolvedNotice?: string;
   singleImageQuery?: string;
   displayMode?: 'web' | 'image';
+  pageTitle?: string;
+  pageLinks?: WebPageLink[];
+  navLinks?: WebPageLink[];
+  pageTextExcerpt?: string;
+  previousUrl?: string;
+  scrollAction?: {
+    direction: 'down' | 'up' | 'top' | 'bottom';
+    nonce: number;
+  };
+  reloadNonce?: number;
+  zoomFactor?: number;
+  cleanPopupsNonce?: number;
+  clickAction?: {
+    target: string;
+    nonce: number;
+  };
 }
 
 export interface TelemetryPayload {
@@ -159,15 +180,36 @@ export interface SystemTelemetrySnapshot {
     percent: number;
     charging: boolean;
   };
+  gpu?: {
+    name: string;
+    tempC: number;
+    utilPercent: number;
+    memUsedGb: number;
+    memTotalGb: number;
+    powerW?: number;
+  };
+  topProcesses?: Array<{
+    name: string;
+    memMb: number;
+  }>;
   networkInterfaces: string[];
 }
 
 export type SystemCommandKind =
   | 'launch_app'
   | 'close_app'
+  | 'focus_app'
+  | 'maximize_app'
+  | 'spotify_search'
   | 'open_folder'
   | 'open_url'
-  | 'media_control';
+  | 'media_control'
+  | 'lock_pc'
+  | 'save_screenshot'
+  | 'export_window'
+  | 'find_files'
+  | 'read_clipboard'
+  | 'update_config';
 
 export interface SystemCommandSpec {
   command: SystemCommandKind;
@@ -212,6 +254,8 @@ export interface AssistantConfig {
   speechRate: number;
   globalShortcut: string;
   alwaysOnTopHub: boolean;
+  calendarIcsUrl?: string;
+  mailProvider?: 'gmail' | 'outlook';
 }
 
 export interface ConversationTurn {
@@ -330,6 +374,7 @@ export interface AskAssistantResponse {
   ignoredTranscript?: string;
   wakeActivated?: boolean;
   openHistoryDrawer?: boolean;
+  updatedConfig?: AssistantConfig;
   awaitingConfirmation?: boolean;
   pendingProposal?: PendingActionProposal;
   groundingSources?: GroundingSource[];

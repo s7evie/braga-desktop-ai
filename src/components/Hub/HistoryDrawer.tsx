@@ -181,7 +181,7 @@ export function HistoryDrawer({
           {filtered.length === 0 ? (
             <div className="history-empty">
               {entries.length === 0
-                ? 'No transcriptions logged yet, Stevie. Speak or type a directive and it will appear here automatically.'
+                ? 'No transcriptions logged yet. Speak or type a directive and it will appear here automatically.'
                 : 'No entries match your current filter.'}
             </div>
           ) : (
