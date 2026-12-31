@@ -10,31 +10,51 @@ export type WakeMonitorState = 'off' | 'ready' | 'hearing';
 interface UseWakeWordOptions {
   enabled: boolean;
   paused: boolean;
+  /** When true (Braga is currently speaking), listen with stricter speech-band threshold to allow mid-sentence Barge-In (BR-01). */
+  bargeInMode?: boolean;
+  onBargeIn?: () => void;
   onWakeUtterance: (audioBase64: string, audioMimeType: 'audio/wav') => void;
 }
 
 /**
- * Passive hands-free "BRAGA" keyword listener.
- * Driven purely by the Web Audio `onaudioprocess` hardware callback (not rAF),
- * so it stays active even when the Electron window is unfocused or behind other apps.
- * Exposes live mic level + hearing state so the user can visually confirm the mic is active.
+ * Passive hands-free voice listener with dual-feature spectral VAD (RMS + ZCR + 300–3400 Hz voice-band energy)
+ * and optional mid-sentence Barge-In (BR-01 / BR-03).
+ * Driven purely by the Web Audio `onaudioprocess` hardware callback so it stays active even when unfocused.
  */
 export function useWakeWord({
   enabled,
   paused,
+  bargeInMode = false,
+  onBargeIn,
   onWakeUtterance,
 }: UseWakeWordOptions) {
   const [wakeState, setWakeState] = useState<WakeMonitorState>('off');
   const [wakeLevel, setWakeLevel] = useState(0);
   const [wakeError, setWakeError] = useState<string | null>(null);
+
   const onWakeRef = useRef(onWakeUtterance);
+  const onBargeInRef = useRef(onBargeIn);
+  const pausedRef = useRef(paused);
+  const bargeInModeRef = useRef(bargeInMode);
 
   useEffect(() => {
     onWakeRef.current = onWakeUtterance;
   }, [onWakeUtterance]);
 
   useEffect(() => {
-    if (!enabled || paused) return;
+    onBargeInRef.current = onBargeIn;
+  }, [onBargeIn]);
+
+  useEffect(() => {
+    pausedRef.current = paused;
+  }, [paused]);
+
+  useEffect(() => {
+    bargeInModeRef.current = bargeInMode;
+  }, [bargeInMode]);
+
+  useEffect(() => {
+    if (!enabled) return;
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       return;
     }
@@ -94,15 +114,18 @@ export function useWakeWord({
           return;
         }
 
-        // Keep an analyser attached alongside ScriptProcessor so Chromium never suspends the audio graph
+        // FFT analyser for 300-3400 Hz human voice-band spectral gating (rejects desk thumps & key clicks)
         const analyser = audioCtx.createAnalyser();
-        analyser.fftSize = 128;
+        analyser.fftSize = 256;
         source.connect(analyser);
+        const freqBins = new Uint8Array(analyser.frequencyBinCount);
+        const binHz = sampleRate / analyser.fftSize;
+        const voiceLowBin = Math.max(1, Math.floor(300 / binHz));
+        const voiceHighBin = Math.min(freqBins.length - 1, Math.ceil(3400 / binHz));
 
         const bufferSize = 4096;
         const frameDurationMs = (bufferSize / sampleRate) * 1000;
 
-        // Keep ~0.6s pre-roll so the first syllable of "Braga" is never clipped
         const preRoll: Float32Array[] = [];
         let activeChunks: Float32Array[] = [];
         let capturing = false;
@@ -110,10 +133,10 @@ export function useWakeWord({
         let silenceMs = 0;
         let noiseFloor = 0.003;
         let warmupMs = 0;
+        let bargeInFired = false;
 
         processor = audioCtx.createScriptProcessor(bufferSize, 1, 1);
         const silentGain = audioCtx.createGain();
-        // Tiny non-zero gain (-100 dB, completely inaudible) prevents Chromium from optimising away the node
         silentGain.gain.value = 0.00001;
 
         setWakeError(null);
@@ -121,18 +144,62 @@ export function useWakeWord({
 
         processor.onaudioprocess = (ev) => {
           if (cancelled) return;
+
+          const isPaused = pausedRef.current;
+          const isBargeIn = bargeInModeRef.current;
+
+          if (isPaused && !isBargeIn) {
+            if (capturing) {
+              capturing = false;
+              activeChunks = [];
+              speechMs = 0;
+              silenceMs = 0;
+              bargeInFired = false;
+              setWakeState('ready');
+            }
+            setWakeLevel(0);
+            return;
+          }
+
           const input = ev.inputBuffer.getChannelData(0);
           const copy = new Float32Array(input);
 
           let sumSq = 0;
+          let zeroCrossings = 0;
           for (let i = 0; i < copy.length; i++) {
-            sumSq += copy[i] * copy[i];
+            const s = copy[i];
+            sumSq += s * s;
+            if (i > 0 && ((copy[i - 1] >= 0 && s < 0) || (copy[i - 1] < 0 && s >= 0))) {
+              zeroCrossings++;
+            }
           }
           const rms = Math.sqrt(sumSq / copy.length);
-          const visualLevel = Math.min(1, rms * 14);
-          setWakeLevel(visualLevel);
+          const zcr = zeroCrossings / copy.length;
 
-          // Calibrate ambient noise floor over the first ~250ms (capped so quiet speech still triggers)
+          // Compute proportion of spectral energy inside human speech formant band (300–3400 Hz)
+          let voiceBandSum = 0;
+          let totalBandSum = 0;
+          if (typeof analyser.getByteFrequencyData === 'function') {
+            analyser.getByteFrequencyData(freqBins);
+            for (let b = 1; b < freqBins.length; b++) {
+              const mag = freqBins[b];
+              totalBandSum += mag;
+              if (b >= voiceLowBin && b <= voiceHighBin) {
+                voiceBandSum += mag;
+              }
+            }
+          }
+          const voiceRatio = totalBandSum > 10 ? voiceBandSum / totalBandSum : 0.6;
+          // During Barge-In, enforce strict 300-3400 Hz speech formant ratio so loud desk thumps don't interrupt TTS
+          const isHumanSpectral = isBargeIn
+            ? zcr >= 0.012 && zcr <= 0.36 && voiceRatio >= 0.4
+            : zcr >= 0.012 && zcr <= 0.36 && (voiceRatio >= 0.34 || rms > 0.045);
+
+          // Quantise idle visual level below 0.03 to 0 so room silence causes zero background React renders
+          const rawVisual = Math.min(1, rms * 14);
+          const quantisedVisual = rawVisual <= 0.03 ? 0 : Math.round(rawVisual * 25) / 25;
+          setWakeLevel((prev) => (prev === quantisedVisual ? prev : quantisedVisual));
+
           if (warmupMs < 250) {
             warmupMs += frameDurationMs;
             noiseFloor = Math.min(0.02, noiseFloor * 0.7 + rms * 0.3);
@@ -141,43 +208,59 @@ export function useWakeWord({
             return;
           }
 
-          const threshold = Math.min(0.045, Math.max(0.011, noiseFloor * 2.3));
+          // Stricter threshold while Braga is speaking (Barge-In mode) so speaker echo doesn't self-trigger
+          const normalThreshold = Math.min(0.045, Math.max(0.011, noiseFloor * 2.3));
+          const bargeInThreshold = Math.min(0.075, Math.max(0.032, noiseFloor * 3.8));
+          const activeThreshold = isBargeIn ? bargeInThreshold : normalThreshold;
 
-          if (rms > threshold) {
+          const isSpeechFrame = rms > activeThreshold && isHumanSpectral;
+
+          if (isSpeechFrame) {
             silenceMs = 0;
             if (!capturing) {
               capturing = true;
               activeChunks = [...preRoll];
               speechMs = 0;
+              bargeInFired = false;
               setWakeState('hearing');
             }
             activeChunks.push(copy);
             speechMs += frameDurationMs;
+
+            // Fire mid-sentence Barge-In once sustained human speech (>240ms) is confirmed over TTS
+            if (isBargeIn && !bargeInFired && speechMs >= 240) {
+              bargeInFired = true;
+              onBargeInRef.current?.();
+            }
+
             if (activeChunks.length > 125) {
               activeChunks = activeChunks.slice(-125);
             }
           } else if (capturing) {
             activeChunks.push(copy);
             silenceMs += frameDurationMs;
-            if (silenceMs >= 650) {
-              const collected = activeChunks;
-              const spokeEnough = speechMs >= 260;
+
+            if (silenceMs >= 950 || activeChunks.length >= 120) {
+              const durationSpeech = speechMs;
+              const chunksToSend = activeChunks;
               capturing = false;
               activeChunks = [];
               speechMs = 0;
               silenceMs = 0;
+              bargeInFired = false;
               setWakeState('ready');
 
-              if (spokeEnough) {
-                const pcm16k = mergeAndDownsamplePcmTo16k(collected, sampleRate);
-                if (pcm16k.length >= 1600) {
-                  const wav = encodeMonoPcm16Wav(pcm16k, 16000);
-                  onWakeRef.current(arrayBufferToBase64(wav), 'audio/wav');
-                }
+              if (durationSpeech >= 260 && (!isBargeIn || durationSpeech >= 300)) {
+                const pcm16k = mergeAndDownsamplePcmTo16k(chunksToSend, sampleRate);
+                const wavBuf = encodeMonoPcm16Wav(pcm16k, 16000);
+                onWakeRef.current(arrayBufferToBase64(wavBuf), 'audio/wav');
               }
             }
           } else {
-            noiseFloor = Math.min(0.02, noiseFloor * 0.95 + rms * 0.05);
+            // Only adapt ambient noise floor when Braga is quiet (never inflate noise floor from TTS audio)
+            if (!isBargeIn) {
+              noiseFloor = Math.min(0.02, noiseFloor * 0.96 + rms * 0.04);
+            }
             preRoll.push(copy);
             if (preRoll.length > 7) preRoll.shift();
           }
@@ -187,26 +270,28 @@ export function useWakeWord({
         processor.connect(silentGain);
         silentGain.connect(audioCtx.destination);
       } catch (err) {
-        setWakeError(
-          err instanceof Error ? err.message : 'Wake microphone unavailable'
-        );
-        cleanup();
+        if (!cancelled) {
+          setWakeError(
+            err instanceof Error
+              ? `Hands-free mic error: ${err.message}`
+              : 'Could not start hands-free microphone monitor.'
+          );
+          setWakeState('off');
+        }
       }
     };
 
     void startMonitor();
+
     return () => {
       cancelled = true;
       cleanup();
     };
-  }, [enabled, paused]);
-
-  const effectiveState: WakeMonitorState =
-    !enabled || paused ? 'off' : wakeState;
+  }, [enabled]);
 
   return {
-    wakeState: effectiveState,
-    wakeLevel: effectiveState === 'off' ? 0 : wakeLevel,
+    wakeState: enabled ? wakeState : ('off' as WakeMonitorState),
+    wakeLevel: enabled && (!paused || bargeInMode) ? wakeLevel : 0,
     wakeError,
   };
 }

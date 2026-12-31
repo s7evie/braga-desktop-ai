@@ -246,4 +246,61 @@ describe('electron/webResolver (autonomous web error self-healing)', () => {
       'https://www.bbc.co.uk/iplayer/episode/b093vftv/strike-the-cuckoos-calling-episode-1'
     );
   });
+
+  it('resolves compound Whisper splits like "Amanda Land" to Amandaland and rejects generic phrases like "the first episode"', async () => {
+    // 1. "Amanda Land" search only returns "amanda-alans-italian-job", so compound retry queries "amandaland"
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce({
+          ok: true,
+          text: async () =>
+            '<a href="/iplayer/episodes/m001abc1/amanda-alans-italian-job">Amanda & Alan</a>',
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          text: async () =>
+            '<a href="/iplayer/episodes/m0024pyy/amandaland">Amandaland</a>',
+        })
+    );
+    const amanda = await resolveIplayerShowUrl('Amanda Land');
+    expect(amanda.url).toBe('https://www.bbc.co.uk/iplayer/episodes/m0024pyy/amandaland');
+    expect(amanda.matchedSlug).toBe('amandaland');
+
+    // 2. Generic phrase "the first episode" must NEVER match "first-ministers-questions"
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce({
+        ok: true,
+        text: async () =>
+          '<a href="/iplayer/episodes/b006n27d/first-ministers-questions">FMQs</a>',
+      })
+    );
+    const firstEp = await resolveIplayerShowUrl('the first episode');
+    expect(firstEp.matchedSlug).toBeUndefined();
+    expect(firstEp.url).toBe(
+      'https://www.bbc.co.uk/iplayer/search?q=the%20first%20episode'
+    );
+
+    // 3. Series-N-M episode slug format (e.g. amandaland-series-1-1-house-party, amandaland-series-1-2-...)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce({
+        ok: true,
+        text: async () =>
+          [
+            '<a href="/iplayer/episode/m0024pyz/amandaland-series-1-2-school-run">Ep 2</a>',
+            '<a href="/iplayer/episode/m0024pyx/amandaland-series-1-1-house-party">Ep 1</a>',
+          ].join(''),
+      })
+    );
+    const ep1 = await resolveIplayerEpisodeUrl(
+      'https://www.bbc.co.uk/iplayer/episodes/m0024pyy/amandaland',
+      1
+    );
+    expect(ep1).toBe(
+      'https://www.bbc.co.uk/iplayer/episode/m0024pyx/amandaland-series-1-1-house-party'
+    );
+  });
 });

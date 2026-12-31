@@ -24,6 +24,9 @@ interface PersistedConfigFile {
   speechRate: number;
   globalShortcut: string;
   alwaysOnTopHub: boolean;
+  bargeInEnabled?: boolean;
+  followUpWindowEnabled?: boolean;
+  customVocabulary?: string;
   calendarIcsUrl?: string;
   mailProvider?: 'gmail' | 'outlook';
 }
@@ -46,6 +49,9 @@ export const DEFAULT_ASSISTANT_CONFIG: AssistantConfig = {
   speechRate: 1.25,
   globalShortcut: 'Alt+Space',
   alwaysOnTopHub: false,
+  bargeInEnabled: true,
+  followUpWindowEnabled: true,
+  customVocabulary: '',
   calendarIcsUrl: '',
   mailProvider: 'gmail',
 };
@@ -82,12 +88,12 @@ function decryptSecret(enc?: string, plain?: string): string {
 let cachedConfig: AssistantConfig | null = null;
 
 export function loadConfig(): AssistantConfig {
-  if (cachedConfig) return cachedConfig;
+  if (cachedConfig) return { ...cachedConfig };
 
   const filePath = getConfigPath();
   if (!fs.existsSync(filePath)) {
     cachedConfig = { ...DEFAULT_ASSISTANT_CONFIG };
-    return cachedConfig;
+    return { ...cachedConfig };
   }
 
   try {
@@ -150,6 +156,18 @@ export function loadConfig(): AssistantConfig {
         typeof raw.alwaysOnTopHub === 'boolean'
           ? raw.alwaysOnTopHub
           : DEFAULT_ASSISTANT_CONFIG.alwaysOnTopHub,
+      bargeInEnabled:
+        typeof raw.bargeInEnabled === 'boolean'
+          ? raw.bargeInEnabled
+          : DEFAULT_ASSISTANT_CONFIG.bargeInEnabled,
+      followUpWindowEnabled:
+        typeof raw.followUpWindowEnabled === 'boolean'
+          ? raw.followUpWindowEnabled
+          : DEFAULT_ASSISTANT_CONFIG.followUpWindowEnabled,
+      customVocabulary:
+        typeof raw.customVocabulary === 'string'
+          ? raw.customVocabulary
+          : DEFAULT_ASSISTANT_CONFIG.customVocabulary,
       calendarIcsUrl:
         typeof raw.calendarIcsUrl === 'string'
           ? raw.calendarIcsUrl
@@ -159,10 +177,16 @@ export function loadConfig(): AssistantConfig {
           ? raw.mailProvider
           : DEFAULT_ASSISTANT_CONFIG.mailProvider,
     };
-    return cachedConfig;
+    return { ...cachedConfig };
   } catch {
+    try {
+      const bakPath = `${filePath}.corrupt-${Date.now()}.bak`;
+      fs.copyFileSync(filePath, bakPath);
+    } catch {
+      // Ignore backup error
+    }
     cachedConfig = { ...DEFAULT_ASSISTANT_CONFIG };
-    return cachedConfig;
+    return { ...cachedConfig };
   }
 }
 
@@ -198,6 +222,9 @@ export function saveConfig(partial: Partial<AssistantConfig>): AssistantConfig {
     speechRate: next.speechRate,
     globalShortcut: next.globalShortcut,
     alwaysOnTopHub: next.alwaysOnTopHub,
+    bargeInEnabled: next.bargeInEnabled ?? true,
+    followUpWindowEnabled: next.followUpWindowEnabled ?? true,
+    customVocabulary: next.customVocabulary || '',
     calendarIcsUrl: next.calendarIcsUrl || '',
     mailProvider: next.mailProvider || 'gmail',
   };
@@ -205,10 +232,12 @@ export function saveConfig(partial: Partial<AssistantConfig>): AssistantConfig {
   try {
     const filePath = getConfigPath();
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    fs.writeFileSync(filePath, JSON.stringify(persisted, null, 2), 'utf-8');
+    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(persisted, null, 2), 'utf-8');
+    fs.renameSync(tmpPath, filePath);
   } catch (err) {
     console.error('Failed to save Braga config:', err);
   }
 
-  return next;
+  return { ...next };
 }

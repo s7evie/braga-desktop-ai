@@ -19,6 +19,8 @@
     "test:watch": "vitest",
     "eval:build": "esbuild scripts/liveEvalSuite.ts --bundle --platform=node --format=cjs --outfile=dist-electron/liveEval.cjs",
     "eval:live": "npm run eval:build && node dist-electron/liveEval.cjs",
+    "cli:build": "esbuild scripts/bragaCliTest.ts --bundle --platform=node --format=cjs --outfile=dist-electron/bragaCli.cjs",
+    "test:cli": "npm run cli:build && node dist-electron/bragaCli.cjs",
     "preview": "vite preview"
   },
   "build": {
@@ -28,6 +30,33 @@
       "dist/**/*",
       "dist-electron/**/*",
       "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/whisper",
+        "to": "whisper",
+        "filter": [
+          "Release/**",
+          "*.dll",
+          "*.exe",
+          "ggml-*.bin"
+        ]
+      },
+      {
+        "from": "resources/piper",
+        "to": "piper",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "browser-extension",
+        "to": "browser-extension",
+        "filter": [
+          "manifest.json",
+          "background.js"
+        ]
+      }
     ],
     "win": {
       "target": [

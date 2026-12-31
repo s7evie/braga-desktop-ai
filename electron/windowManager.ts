@@ -72,6 +72,7 @@ export class WindowManager {
         preload: this.preloadPath,
         contextIsolation: true,
         nodeIntegration: false,
+        sandbox: true,
       },
     });
 
@@ -220,6 +221,7 @@ export class WindowManager {
         preload: this.preloadPath,
         contextIsolation: true,
         nodeIntegration: false,
+        sandbox: true,
         webviewTag: type === 'web',
       },
     });

@@ -5,6 +5,7 @@ import type {
   AssistantConfig,
   InsightPayload,
   InsightWindowRecord,
+  MemoryCategory,
   SingleWindowAction,
   VoiceProfile,
   VoxDeskAPI,
@@ -34,6 +35,15 @@ const api: VoxDeskAPI = {
   ) => ipcRenderer.invoke('uat:log-event', { category, event, details }),
 
   clearHistory: () => ipcRenderer.invoke('assistant:clear-history'),
+
+  getMemories: () => ipcRenderer.invoke('memory:list'),
+
+  addMemory: (text: string, category?: MemoryCategory) =>
+    ipcRenderer.invoke('memory:add', { text, category }),
+
+  deleteMemory: (id: string) => ipcRenderer.invoke('memory:delete', id),
+
+  clearMemories: () => ipcRenderer.invoke('memory:clear'),
 
   captureScreen: () => ipcRenderer.invoke('screen:capture'),
 

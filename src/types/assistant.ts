@@ -89,6 +89,24 @@ export interface NotesPayload {
   summary?: string;
   markdownBody: string;
   items: NoteItem[];
+  listId?: string;
+}
+
+export type MemoryCategory = 'preference' | 'personal' | 'project' | 'general';
+
+export interface MemoryFact {
+  id: string;
+  text: string;
+  category: MemoryCategory;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface BragaList {
+  id: string;
+  name: string;
+  items: NoteItem[];
+  updatedAt: number;
 }
 
 export interface WebcamPayload {
@@ -254,6 +272,9 @@ export interface AssistantConfig {
   speechRate: number;
   globalShortcut: string;
   alwaysOnTopHub: boolean;
+  bargeInEnabled?: boolean;
+  followUpWindowEnabled?: boolean;
+  customVocabulary?: string;
   calendarIcsUrl?: string;
   mailProvider?: 'gmail' | 'outlook';
 }
@@ -289,6 +310,7 @@ export interface AskAssistantRequest {
   focusedWindowId?: string;
   wakeWordMode?: boolean;
   continuousListenMode?: boolean;
+  followUpMode?: boolean;
   skipConfirmation?: boolean;
 }
 
@@ -374,6 +396,8 @@ export interface AskAssistantResponse {
   ignoredTranscript?: string;
   wakeActivated?: boolean;
   openHistoryDrawer?: boolean;
+  openMemoryTab?: boolean;
+  endFollowUpWindow?: boolean;
   updatedConfig?: AssistantConfig;
   awaitingConfirmation?: boolean;
   pendingProposal?: PendingActionProposal;
@@ -413,6 +437,10 @@ export interface VoxDeskAPI {
     details?: Record<string, unknown>
   ) => Promise<void>;
   clearHistory: () => Promise<void>;
+  getMemories?: () => Promise<MemoryFact[]>;
+  addMemory?: (text: string, category?: MemoryCategory) => Promise<MemoryFact | null>;
+  deleteMemory?: (id: string) => Promise<MemoryFact[]>;
+  clearMemories?: () => Promise<void>;
   captureScreen?: () => Promise<{ imageBase64: string; imageMimeType: string } | null>;
   getTelemetry: () => Promise<SystemTelemetrySnapshot>;
   openExternal?: (url: string) => Promise<boolean>;

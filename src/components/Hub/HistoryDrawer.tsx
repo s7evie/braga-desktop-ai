@@ -1,22 +1,29 @@
 import {
+  Brain,
   Check,
   Copy,
   FolderOpen,
   History,
   Play,
+  Plus,
   Search,
   Trash2,
   X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
-import type { TranscriptLogEntry } from '../../types/assistant';
+import { useEffect, useMemo, useState } from 'react';
+import type { MemoryFact, TranscriptLogEntry } from '../../types/assistant';
 
 interface HistoryDrawerProps {
   entries: TranscriptLogEntry[];
+  memories?: MemoryFact[];
+  initialTab?: 'history' | 'memory';
   historyFilePath?: string | null;
   isElectron: boolean;
   onRerun: (transcript: string) => void;
   onClear: () => Promise<void>;
+  onAddMemory?: (text: string) => Promise<void>;
+  onDeleteMemory?: (id: string) => Promise<void>;
+  onClearMemories?: () => Promise<void>;
   onRevealFile?: () => Promise<void>;
   onClose: () => void;
 }
@@ -38,13 +45,20 @@ function formatEntryTime(ts: number): string {
 
 export function HistoryDrawer({
   entries,
+  memories = [],
+  initialTab = 'history',
   historyFilePath,
   isElectron,
   onRerun,
   onClear,
+  onAddMemory,
+  onDeleteMemory,
+  onClearMemories,
   onRevealFile,
   onClose,
 }: HistoryDrawerProps) {
+  const [activeTab, setActiveTab] = useState<'history' | 'memory'>(initialTab);
+  const [newMemoryText, setNewMemoryText] = useState('');
   const [search, setSearch] = useState('');
   const [showWakeIgnored, setShowWakeIgnored] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -82,6 +96,14 @@ export function HistoryDrawer({
     }
   };
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
   return (
     <div
       className="history-backdrop"
@@ -96,19 +118,131 @@ export function HistoryDrawer({
       >
         <div className="history-drawer-header">
           <div className="history-drawer-title">
-            <History size={15} />
-            <h2>TRANSCRIPTION &amp; DIRECTIVE LOG</h2>
-            <span className="history-count-pill">{filtered.length}</span>
+            {activeTab === 'memory' ? <Brain size={15} /> : <History size={15} />}
+            <h2>
+              {activeTab === 'memory'
+                ? 'LONG-TERM MEMORY'
+                : 'TRANSCRIPTION & DIRECTIVE LOG'}
+            </h2>
+            <span className="history-count-pill">
+              {activeTab === 'memory' ? memories.length : filtered.length}
+            </span>
           </div>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={onClose}
-            aria-label="Close transcription history"
-          >
-            <X size={15} />
-          </button>
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }} role="tablist" aria-label="History and memory tabs">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'history'}
+              className={`toolbar-btn ${activeTab === 'history' ? 'active' : ''}`}
+              onClick={() => setActiveTab('history')}
+            >
+              <History size={12} /> Log
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'memory'}
+              className={`toolbar-btn ${activeTab === 'memory' ? 'active' : ''}`}
+              onClick={() => setActiveTab('memory')}
+            >
+              <Brain size={12} /> Memory ({memories.length})
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={onClose}
+              aria-label="Close transcription history"
+            >
+              <X size={15} />
+            </button>
+          </div>
         </div>
+
+        {activeTab === 'memory' ? (
+          <>
+            <div className="history-drawer-toolbar">
+              {onAddMemory && (
+                <form
+                  style={{ display: 'flex', gap: 6 }}
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const trimmed = newMemoryText.trim();
+                    if (!trimmed) return;
+                    setNewMemoryText('');
+                    await onAddMemory(trimmed);
+                  }}
+                >
+                  <input
+                    type="text"
+                    className="history-search-input"
+                    aria-label="Add long-term memory"
+                    placeholder="Add a persistent fact (e.g. I support Hearts, live in Edinburgh)…"
+                    value={newMemoryText}
+                    onChange={(e) => setNewMemoryText(e.target.value)}
+                  />
+                  <button
+                    type="submit"
+                    className="toolbar-btn"
+                    disabled={!newMemoryText.trim()}
+                  >
+                    <Plus size={12} /> Add
+                  </button>
+                </form>
+              )}
+              <div className="history-toolbar-actions">
+                <span className="field-hint">
+                  Persisted across restarts &amp; injected into Braga automatically.
+                </span>
+                {onClearMemories && (
+                  <button
+                    type="button"
+                    className="toolbar-btn danger"
+                    disabled={memories.length === 0}
+                    onClick={() => void onClearMemories()}
+                  >
+                    <Trash2 size={12} /> Clear All
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="history-drawer-list">
+              {memories.length === 0 ? (
+                <div className="history-empty">
+                  No long-term memories saved yet. Say “Remember that my favourite team is Hearts” or add a fact above.
+                </div>
+              ) : (
+                [...memories].reverse().map((fact) => (
+                  <article key={fact.id} className="history-entry-card">
+                    <div className="history-entry-meta">
+                      <span className="history-badge">
+                        {fact.category.toUpperCase()}
+                      </span>
+                      <span className="history-entry-time">
+                        {formatEntryTime(fact.updatedAt)}
+                      </span>
+                    </div>
+                    <div className="history-entry-transcript">
+                      <span>{fact.text}</span>
+                    </div>
+                    {onDeleteMemory && (
+                      <div className="history-entry-controls">
+                        <button
+                          type="button"
+                          className="toolbar-btn danger"
+                          onClick={() => void onDeleteMemory(fact.id)}
+                        >
+                          <Trash2 size={11} /> Forget
+                        </button>
+                      </div>
+                    )}
+                  </article>
+                ))
+              )}
+            </div>
+          </>
+        ) : (
+          <>
 
         <div className="history-drawer-toolbar">
           <div className="history-search-wrap">
@@ -276,6 +410,8 @@ export function HistoryDrawer({
             })
           )}
         </div>
+          </>
+        )}
       </aside>
     </div>
   );

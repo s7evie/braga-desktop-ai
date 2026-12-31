@@ -88,6 +88,7 @@ const ALLOWED_WINDOWS_APPS: Record<string, AllowedAppEntry> = {
 const MEDIA_VK_MAP: Record<string, { vk: number; label: string }> = {
   browser_back: { vk: 0xa6, label: 'Navigated back in desktop browser' },
   browser_forward: { vk: 0xa7, label: 'Navigated forward in desktop browser' },
+  video_fullscreen: { vk: 0x46, label: 'Toggled video full-screen mode' },
   volume_mute: { vk: 0xad, label: 'Toggled system mute' },
   volume_down: { vk: 0xae, label: 'Decreased system volume' },
   volume_up: { vk: 0xaf, label: 'Increased system volume' },
@@ -660,7 +661,11 @@ export async function executeSafeSystemCommand(
     if (!media) {
       return { ok: false, message: `Unsupported media control: "${target}"` };
     }
-    if (key === 'browser_back' || key === 'browser_forward') {
+    if (
+      key === 'browser_back' ||
+      key === 'browser_forward' ||
+      key === 'video_fullscreen'
+    ) {
       await focusWindowsProcess(['msedge.exe', 'chrome.exe', 'brave.exe', 'firefox.exe'], false);
     }
     const repeat = key === 'volume_up' || key === 'volume_down' ? 4 : 1;

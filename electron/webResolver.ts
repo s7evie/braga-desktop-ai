@@ -66,6 +66,14 @@ export async function resolveIplayerShowUrl(
       .split(/\s+/)
       .filter((w) => w.length >= 2 && !/^(the|and|for|of|in|on|to|a|an)$/.test(w));
     const querySlug = queryWords.join('-');
+    const queryJoined = queryWords.join('');
+
+    const GENERIC_SLUG_WORDS = new Set([
+      'watch', 'about', 'there', 'where', 'which', 'their', 'first', 'second', 'third',
+      'fourth', 'fifth', 'latest', 'episode', 'series', 'movie', 'video', 'films',
+      'iplayer', 'homepage', 'search', 'please', 'could', 'would', 'should', 'other',
+      'story', 'front', 'right', 'player', 'show', 'part',
+    ]);
 
     let bestPath: string | null = null;
     let bestSlug: string | undefined;
@@ -78,26 +86,30 @@ export async function resolveIplayerShowUrl(
 
       const kind = m[1].toLowerCase(); // 'episodes' (series page) or 'episode'
       const slug = m[3].toLowerCase();
+      const slugJoined = slug.replace(/-/g, '');
       const slugWords = slug.split('-').filter(Boolean);
 
       let score = 0;
-      if (slug === querySlug) {
-        score += 120;
-      } else if (querySlug && slug.startsWith(`${querySlug}-`)) {
-        score += 85;
-      } else if (queryWords.length > 0 && slugWords[0] === queryWords[0]) {
-        score += 65;
+      if (slug === querySlug || (queryJoined.length >= 5 && slugJoined === queryJoined)) {
+        score += 130;
+      } else if (
+        (querySlug && slug.startsWith(`${querySlug}-`)) ||
+        (queryJoined.length >= 5 && slugJoined.startsWith(queryJoined))
+      ) {
+        score += 95;
+      } else {
+        const matchedWords = queryWords.filter((w) => slugWords.includes(w));
+        const distinctiveHits = matchedWords.filter((w) => !GENERIC_SLUG_WORDS.has(w));
+        if (distinctiveHits.length === 0) continue;
+        // For multi-word queries, require at least 2 matching words (or all words if 2-word query) unless exact joined match above
+        const minNeeded =
+          queryWords.length === 2 ? 2 : Math.max(1, Math.ceil(queryWords.length / 2));
+        if (matchedWords.length < minNeeded) continue;
+        if (slugWords[0] === queryWords[0]) score += 65;
+        score += matchedWords.length * 25;
       }
 
-      const wordHits = queryWords.filter((w) => slugWords.includes(w)).length;
-      if (wordHits === 0) continue;
-      // For multi-word queries, require at least half of the meaningful words to match (prevents "See You At The Top" matching "Top Gear")
-      if (queryWords.length >= 2 && wordHits < Math.ceil(queryWords.length / 2)) {
-        continue;
-      }
-      score += wordHits * 25;
       if (kind === 'episodes') score += 20;
-      // Penalise long unrelated news clip slugs that merely mention one word in passing
       const extraWords = Math.max(0, slugWords.length - queryWords.length);
       score -= extraWords * 7;
 
@@ -115,17 +127,19 @@ export async function resolveIplayerShowUrl(
       };
     }
 
-    // If a multi-word title (e.g. "Strike the rolling grave") didn't match as a full slug,
-    // retry cleanly with the primary series title (first distinctive word >= 5 chars, never generic stop-words)
-    const GENERIC_RETRY_WORDS = new Set([
-      'watch', 'about', 'there', 'where', 'which', 'their', 'first', 'second', 'third',
-      'episode', 'series', 'movie', 'video', 'films', 'iplayer', 'homepage', 'search',
-      'please', 'could', 'would', 'should', 'other', 'story', 'front', 'right', 'latest',
-    ]);
+    // Compound-word retry (e.g. Whisper splitting "Amandaland" -> "Amanda Land"): retry joined query "amandaland" FIRST!
+    if (queryWords.length === 2 && queryJoined.length >= 6 && queryJoined !== cleanQuery.toLowerCase()) {
+      const joinedRetry = await resolveIplayerShowUrl(queryJoined, Math.min(timeoutMs, 2500));
+      if (joinedRetry.matchedSlug) {
+        return joinedRetry;
+      }
+    }
+
+    // Multi-word series retry (e.g. "Strike the rolling grave" -> "Strike") — ONLY for 3+ word queries so 2-word titles don't hijack unrelated shows!
     if (
-      queryWords.length >= 2 &&
+      queryWords.length >= 3 &&
       queryWords[0].length >= 5 &&
-      !GENERIC_RETRY_WORDS.has(queryWords[0])
+      !GENERIC_SLUG_WORDS.has(queryWords[0])
     ) {
       const retry = await resolveIplayerShowUrl(queryWords[0], Math.min(timeoutMs, 2500));
       if (retry.matchedSlug) {
@@ -173,7 +187,10 @@ export async function resolveIplayerEpisodeUrl(
     }
     if (unique.length === 0) return null;
 
-    const epPattern = new RegExp(`(?:^|-)episode-${episodeNumber}(?:$|-)|-${episodeNumber}$`, 'i');
+    const epPattern = new RegExp(
+      `(?:^|-)episode-${episodeNumber}(?:$|-)|-series-\\d+-${episodeNumber}(?:-|$)|-${episodeNumber}$`,
+      'i'
+    );
     const exact = unique.find((u) => epPattern.test(u.slug));
     const chosen = exact || unique[Math.min(episodeNumber - 1, unique.length - 1)];
     return chosen ? `https://www.bbc.co.uk${chosen.path}` : null;
@@ -393,9 +410,24 @@ export async function probeUrlHealth(
       };
     }
 
-    // Read only a small prefix to detect soft-block/error pages quickly
-    const text = (await res.text()).slice(0, 2000);
-    const stripped = text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    // Read only the first chunk (~2 KB) to detect soft-block/error pages quickly without downloading multi-MB bodies
+    let text = '';
+    const reader = res.body?.getReader?.();
+    if (reader) {
+      try {
+        const decoder = new TextDecoder();
+        while (text.length < 2000) {
+          const { done, value } = await reader.read();
+          if (done || !value) break;
+          text += decoder.decode(value, { stream: true });
+        }
+      } finally {
+        void reader.cancel().catch(() => {});
+      }
+    } else {
+      text = (await res.text()).slice(0, 2000);
+    }
+    const stripped = text.slice(0, 2000).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
     if (
       (stripped.length > 0 && stripped.length < 180 && BLOCKED_BODY_PATTERN.test(stripped)) ||
       /just a moment\.\.\.|attention required! \| cloudflare|verify you are human|pardon our interruption/i.test(

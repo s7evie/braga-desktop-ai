@@ -17,6 +17,7 @@ interface AssistantHubProps {
   wakeState?: 'off' | 'ready' | 'hearing';
   wakeChecking?: boolean;
   wakeHeardHint?: string | null;
+  followUpActive?: boolean;
   isSpeaking: boolean;
   liveTranscript: string;
   waveformBars: number[];
@@ -85,6 +86,7 @@ export function AssistantHub({
   wakeState = 'off',
   wakeChecking = false,
   wakeHeardHint = null,
+  followUpActive = false,
   isSpeaking,
   liveTranscript,
   waveformBars,
@@ -187,10 +189,12 @@ export function AssistantHub({
                       ? 'Transcribing your speech & preparing response…'
                       : 'Checking speech for keyword "Braga"…'
                     : wakeState === 'hearing'
-                      ? config.alwaysListeningMode
+                      ? config.alwaysListeningMode || followUpActive
                         ? 'Hearing you… pause briefly to send to Braga'
                         : 'Hearing voice… pause briefly to check for "Braga"'
-                      : !config.alwaysListeningMode && wakeHeardHint
+                      : followUpActive
+                        ? 'Follow-up window open (8s) — speak directly without saying "Braga", or say "thanks"'
+                        : !config.alwaysListeningMode && wakeHeardHint
                         ? `Heard "${wakeHeardHint}" — include "Braga" to activate`
                         : config.alwaysListeningMode
                           ? 'Always listening — speak any command directly (no keyword needed), or type below'

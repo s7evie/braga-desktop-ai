@@ -21,6 +21,7 @@ import type {
   GroundingSource,
   InsightPayload,
   InsightWindowRecord,
+  MemoryFact,
   PendingActionProposal,
   SingleWindowAction,
   SystemTelemetrySnapshot,
@@ -45,6 +46,9 @@ const INITIAL_CONFIG: AssistantConfig = {
   speechRate: 1.25,
   globalShortcut: 'Alt+Space',
   alwaysOnTopHub: false,
+  bargeInEnabled: true,
+  followUpWindowEnabled: true,
+  customVocabulary: '',
 };
 
 function buildLaunchWelcomeMessage(date = new Date()): string {
@@ -61,9 +65,15 @@ function buildLaunchWelcomeMessage(date = new Date()): string {
 function StandaloneInsightWindow({ windowId }: { windowId: string }) {
   const voxdesk = getVoxDesk();
   const [record, setRecord] = useState<InsightWindowRecord | null>(null);
+  const [childConfig, setChildConfig] = useState<AssistantConfig>(INITIAL_CONFIG);
   const { speak } = useSpeechOutput();
 
   useEffect(() => {
+    if (typeof voxdesk.getConfig === 'function') {
+      void Promise.resolve(voxdesk.getConfig()).then((cfg) => {
+        if (cfg) setChildConfig(cfg);
+      });
+    }
     void voxdesk.getWindowById(windowId).then((found) => {
       if (found) setRecord(found);
     });
@@ -105,7 +115,19 @@ function StandaloneInsightWindow({ windowId }: { windowId: string }) {
           void voxdesk.updateWindowPayload(id, payload);
         }}
         onAskFollowUp={(prompt, id) => {
-          void voxdesk.ask({ text: prompt, focusedWindowId: id });
+          void voxdesk
+            .ask({ text: prompt, focusedWindowId: id })
+            .then((res) => {
+              if (res.spokenReply) {
+                speak(res.spokenReply, {
+                  enabled: childConfig.voiceOutputEnabled,
+                  rate: childConfig.speechRate,
+                  ttsAudioBase64: res.ttsAudioBase64,
+                  ttsMimeType: res.ttsMimeType,
+                });
+              }
+            })
+            .catch(() => {});
         }}
         onAskWithImage={(prompt, imageBase64, id) => {
           void voxdesk
@@ -119,21 +141,28 @@ function StandaloneInsightWindow({ windowId }: { windowId: string }) {
             .then((res) => {
               if (res.spokenReply) {
                 speak(res.spokenReply, {
-                  enabled: true,
+                  enabled: childConfig.voiceOutputEnabled,
+                  rate: childConfig.speechRate,
                   ttsAudioBase64: res.ttsAudioBase64,
                   ttsMimeType: res.ttsMimeType,
                 });
               }
-            });
+            })
+            .catch(() => {});
         }}
         onTimerCompleted={(label) => {
           const msg = `Stevie, your ${label} timer has finished.`;
           void (voxdesk.previewVoice
-            ? voxdesk.previewVoice({ text: msg })
+            ? voxdesk.previewVoice({
+                text: msg,
+                voiceProfile: childConfig.voiceProfile,
+                speechRate: childConfig.speechRate,
+              })
             : Promise.resolve<{ ttsAudioBase64?: string; ttsMimeType?: string }>({})
           ).then((preview) => {
             speak(msg, {
-              enabled: true,
+              enabled: childConfig.voiceOutputEnabled,
+              rate: childConfig.speechRate,
               ttsAudioBase64: preview.ttsAudioBase64,
               ttsMimeType: preview.ttsMimeType,
             });
@@ -155,8 +184,11 @@ export function App() {
   const [wakeHeardHint, setWakeHeardHint] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyInitialTab, setHistoryInitialTab] = useState<'history' | 'memory'>('history');
   const [historyEntries, setHistoryEntries] = useState<TranscriptLogEntry[]>([]);
+  const [memories, setMemories] = useState<MemoryFact[]>([]);
   const [historyFilePath, setHistoryFilePath] = useState<string | null>(null);
+  const [followUpActive, setFollowUpActive] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [pendingProposal, setPendingProposal] =
     useState<PendingActionProposal | null>(null);
@@ -173,6 +205,8 @@ export function App() {
   const hasWelcomedRef = useRef(false);
   const wakeInFlightRef = useRef(false);
   const pendingAutoListenRef = useRef(false);
+  const pendingFollowUpRef = useRef(false);
+  const followUpTimerRef = useRef<number | null>(null);
   const prevSpeakingRef = useRef(false);
 
   useEffect(() => {
@@ -241,6 +275,11 @@ export function App() {
         if (!cancelled) setHistoryEntries(entries);
       });
     }
+    if (voxdesk.getMemories) {
+      void voxdesk.getMemories().then((list) => {
+        if (!cancelled) setMemories(list);
+      });
+    }
     if (voxdesk.getHistoryPath) {
       void voxdesk.getHistoryPath().then((filePath) => {
         if (!cancelled) setHistoryFilePath(filePath);
@@ -277,12 +316,46 @@ export function App() {
   }, [voxdesk, windowMatch]);
 
   const refreshHistory = useCallback(() => {
-    if (!voxdesk.getHistory) return;
-    void voxdesk
-      .getHistory()
-      .then((entries) => setHistoryEntries(entries))
-      .catch(() => {});
+    if (voxdesk.getHistory) {
+      void voxdesk
+        .getHistory()
+        .then((entries) => setHistoryEntries(entries))
+        .catch(() => {});
+    }
+    if (voxdesk.getMemories) {
+      void voxdesk
+        .getMemories()
+        .then((list) => setMemories(list))
+        .catch(() => {});
+    }
   }, [voxdesk]);
+
+  const closeFollowUpWindow = useCallback(() => {
+    if (followUpTimerRef.current !== null) {
+      window.clearTimeout(followUpTimerRef.current);
+      followUpTimerRef.current = null;
+    }
+    setFollowUpActive(false);
+  }, []);
+
+  const openFollowUpWindow = useCallback(() => {
+    if (followUpTimerRef.current !== null) {
+      window.clearTimeout(followUpTimerRef.current);
+    }
+    setFollowUpActive(true);
+    followUpTimerRef.current = window.setTimeout(() => {
+      followUpTimerRef.current = null;
+      setFollowUpActive(false);
+    }, 8000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (followUpTimerRef.current !== null) {
+        window.clearTimeout(followUpTimerRef.current);
+      }
+    };
+  }, []);
 
   const applyAssistantResponse = useCallback(
     (res: AskAssistantResponse) => {
@@ -293,6 +366,7 @@ export function App() {
       }
       setWindows(res.windows);
       if (res.openHistoryDrawer) {
+        setHistoryInitialTab(res.openMemoryTab ? 'memory' : 'history');
         setHistoryOpen(true);
       }
       setPendingProposal(res.awaitingConfirmation ? res.pendingProposal ?? null : null);
@@ -309,10 +383,31 @@ export function App() {
       if (res.wakeActivated) {
         pendingAutoListenRef.current = true;
       }
-      const effectiveVoiceEnabled =
-        res.updatedConfig?.voiceOutputEnabled ?? config.voiceOutputEnabled;
-      const effectiveSpeechRate =
-        res.updatedConfig?.speechRate ?? config.speechRate;
+
+      const effectiveCfg = res.updatedConfig ?? config;
+      const effectiveVoiceEnabled = effectiveCfg.voiceOutputEnabled;
+      const effectiveSpeechRate = effectiveCfg.speechRate;
+
+      // Queue 8s hands-free follow-up window in Keyword mode after a normal reply (BR-05)
+      const allowFollowUp =
+        Boolean(effectiveCfg.wakeWordEnabled) &&
+        !effectiveCfg.alwaysListeningMode &&
+        effectiveCfg.followUpWindowEnabled !== false &&
+        !res.endFollowUpWindow &&
+        !res.wakeActivated &&
+        !res.error;
+
+      if (res.endFollowUpWindow) {
+        pendingFollowUpRef.current = false;
+        closeFollowUpWindow();
+      } else if (allowFollowUp) {
+        if (effectiveVoiceEnabled && res.spokenReply) {
+          pendingFollowUpRef.current = true;
+        } else {
+          openFollowUpWindow();
+        }
+      }
+
       if (res.spokenReply) {
         speak(res.spokenReply, {
           enabled: effectiveVoiceEnabled,
@@ -322,7 +417,7 @@ export function App() {
         });
       }
     },
-    [config.speechRate, config.voiceOutputEnabled, refreshHistory, speak]
+    [closeFollowUpWindow, config, openFollowUpWindow, refreshHistory, speak]
   );
 
   const handleSubmitQuery = useCallback(
@@ -464,50 +559,82 @@ export function App() {
     toggleListening,
   } = useVoiceCapture({
     autoStopOnSilence: config.handsFreeVad,
+    disableSpeechRecognition: config.provider === 'lmstudio' || voxdesk.isElectron,
     onUtteranceReady: handleUtteranceReady,
   });
 
-  // When Stevie says just "Braga", wait for "Listening, Stevie." to finish speaking then auto-open mic
+  const bargedInRef = useRef(false);
+  const wakeHintTimerRef = useRef<number | null>(null);
+  const [ttsCooldown, setTtsCooldown] = useState(false);
+
+  // Brief post-speech acoustic tail cooldown so speaker reverberation doesn't immediately self-trigger mic
   useEffect(() => {
     const wasSpeaking = prevSpeakingRef.current;
     prevSpeakingRef.current = isSpeaking;
 
+    if (wasSpeaking && !isSpeaking) {
+      setTtsCooldown(true);
+      const t = window.setTimeout(() => setTtsCooldown(false), 280);
+      return () => window.clearTimeout(t);
+    }
+    return undefined;
+  }, [isSpeaking]);
+
+  // When Braga finishes speaking: auto-open mic after bare "Braga", or open the 8s follow-up window (BR-05)
+  useEffect(() => {
     if (pendingAutoListenRef.current) {
       if (!config.voiceOutputEnabled) {
         pendingAutoListenRef.current = false;
         void startListening();
-      } else if (wasSpeaking && !isSpeaking) {
+      } else if (!isSpeaking && !ttsCooldown) {
         pendingAutoListenRef.current = false;
         void startListening();
       }
+      return;
     }
-  }, [config.voiceOutputEnabled, isSpeaking, startListening]);
+
+    if (pendingFollowUpRef.current && !isSpeaking && !ttsCooldown) {
+      pendingFollowUpRef.current = false;
+      openFollowUpWindow();
+    }
+  }, [config.voiceOutputEnabled, isSpeaking, openFollowUpWindow, startListening, ttsCooldown]);
 
   const handleToggleVoice = useCallback(() => {
     pendingAutoListenRef.current = false;
+    pendingFollowUpRef.current = false;
+    bargedInRef.current = false;
+    closeFollowUpWindow();
     stopSpeaking();
     toggleListening();
-  }, [stopSpeaking, toggleListening]);
+  }, [closeFollowUpWindow, stopSpeaking, toggleListening]);
 
-  // Silent background wake-word or always-listening dispatch
+  // Silent background wake-word, follow-up window, barge-in, or always-listening dispatch
   const handleWakeUtterance = useCallback(
     async (audioBase64: string, audioMimeType: 'audio/wav') => {
       if (wakeInFlightRef.current) return;
       wakeInFlightRef.current = true;
       const alwaysOn = Boolean(config.alwaysListeningMode);
+      const fromBargeIn = bargedInRef.current;
+      bargedInRef.current = false;
+      const inFollowUp = !alwaysOn && (followUpActive || fromBargeIn);
+      if (followUpActive) {
+        closeFollowUpWindow();
+      }
       setWakeChecking(true);
       try {
         const res = await voxdesk.ask({
           audioBase64,
           audioMimeType,
-          wakeWordMode: !alwaysOn,
+          wakeWordMode: !alwaysOn && !inFollowUp,
           continuousListenMode: alwaysOn,
+          followUpMode: inFollowUp,
         });
         if (res.ignored) {
           refreshHistory();
-          if (!alwaysOn && res.ignoredTranscript) {
+          if (!alwaysOn && !inFollowUp && res.ignoredTranscript) {
             setWakeHeardHint(res.ignoredTranscript);
-            window.setTimeout(() => {
+            if (wakeHintTimerRef.current) window.clearTimeout(wakeHintTimerRef.current);
+            wakeHintTimerRef.current = window.setTimeout(() => {
               setWakeHeardHint((curr) =>
                 curr === res.ignoredTranscript ? null : curr
               );
@@ -524,16 +651,33 @@ export function App() {
         setWakeChecking(false);
       }
     },
-    [applyAssistantResponse, config.alwaysListeningMode, refreshHistory, voxdesk]
+    [
+      applyAssistantResponse,
+      closeFollowUpWindow,
+      config.alwaysListeningMode,
+      followUpActive,
+      refreshHistory,
+      voxdesk,
+    ]
   );
 
-  // Hands-free mic monitor: runs in either Keyword ("Braga") or Always Listening mode
+  // Hands-free mic monitor: Keyword ("Braga"), 8s Follow-Up Window, Always Listening, + Mid-Sentence Barge-In (BR-01)
   const { wakeState, wakeLevel, wakeError } = useWakeWord({
     enabled:
       !windowMatch &&
       welcomeReady &&
       (config.wakeWordEnabled || config.alwaysListeningMode),
-    paused: isListening || isBusy || isSpeaking,
+    paused: isListening || isBusy || isSpeaking || ttsCooldown,
+    bargeInMode:
+      Boolean(config.bargeInEnabled !== false) &&
+      isSpeaking &&
+      !isListening &&
+      !isBusy,
+    onBargeIn: () => {
+      pendingFollowUpRef.current = false;
+      bargedInRef.current = true;
+      stopSpeaking();
+    },
     onWakeUtterance: (audioBase64, audioMimeType) => {
       void handleWakeUtterance(audioBase64, audioMimeType);
     },
@@ -637,6 +781,7 @@ export function App() {
         }}
         onOpenHistory={() => {
           refreshHistory();
+          setHistoryInitialTab('history');
           setHistoryOpen(true);
         }}
         onArrangeWindows={handleArrangeWindows}
@@ -697,6 +842,7 @@ export function App() {
           wakeState={wakeState}
           wakeChecking={wakeChecking}
           wakeHeardHint={wakeHeardHint}
+          followUpActive={followUpActive}
           isSpeaking={isSpeaking}
           liveTranscript={liveTranscript}
           waveformBars={displayWaveformBars}
@@ -727,6 +873,8 @@ export function App() {
       {historyOpen && (
         <HistoryDrawer
           entries={historyEntries}
+          memories={memories}
+          initialTab={historyInitialTab}
           historyFilePath={historyFilePath}
           isElectron={voxdesk.isElectron}
           onRerun={(transcript) => {
@@ -734,6 +882,30 @@ export function App() {
             void handleSubmitQuery({ text: transcript });
           }}
           onClear={handleClearMemory}
+          onAddMemory={
+            voxdesk.addMemory
+              ? async (text) => {
+                  await voxdesk.addMemory?.(text);
+                  refreshHistory();
+                }
+              : undefined
+          }
+          onDeleteMemory={
+            voxdesk.deleteMemory
+              ? async (id) => {
+                  const next = await voxdesk.deleteMemory?.(id);
+                  if (next) setMemories(next);
+                }
+              : undefined
+          }
+          onClearMemories={
+            voxdesk.clearMemories
+              ? async () => {
+                  await voxdesk.clearMemories?.();
+                  setMemories([]);
+                }
+              : undefined
+          }
           onRevealFile={
             voxdesk.revealHistoryFile
               ? async () => {

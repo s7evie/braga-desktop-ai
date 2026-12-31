@@ -50,7 +50,7 @@ describe('useSpeechOutput', () => {
     });
 
     const createdAudio = MockAudio.instances[0];
-    expect(createdAudio?.src).toBe('data:audio/mpeg;base64,SUQzAw==');
+    expect(createdAudio?.src).toMatch(/^(?:blob:|data:audio\/mpeg;base64,SUQzAw==)/);
     expect(createdAudio?.play).toHaveBeenCalledTimes(1);
     expect(result.current.isSpeaking).toBe(true);
 

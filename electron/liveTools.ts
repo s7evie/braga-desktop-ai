@@ -149,8 +149,8 @@ export async function fetchLiveWeather(
 }
 
 const MARKET_SYMBOL_MAP: Array<{ pattern: RegExp; symbol: string; name: string }> = [
-  { pattern: /\bftse(?:\s*100)?\b/i, symbol: '^FTSE', name: 'FTSE 100' },
   { pattern: /\bftse\s*250\b/i, symbol: '^FTMC', name: 'FTSE 250' },
+  { pattern: /\bftse(?:\s*100)?\b/i, symbol: '^FTSE', name: 'FTSE 100' },
   { pattern: /\bs&p(?:\s*500)?\b/i, symbol: '^GSPC', name: 'S&P 500' },
   { pattern: /\bnasdaq\b/i, symbol: '^IXIC', name: 'Nasdaq Composite' },
   { pattern: /\bdow(?:\s+jones)?\b/i, symbol: '^DJI', name: 'Dow Jones' },
@@ -336,12 +336,12 @@ export async function fetchTodaysCalendarEvents(
 
   try {
     let raw = '';
-    if (/^https?:\/\//i.test(trimmed)) {
+    if (/^https:\/\//i.test(trimmed)) {
       const res = await fetch(trimmed, { signal: AbortSignal.timeout(5000) });
       if (!res.ok) return null;
       raw = await res.text();
-    } else if (fs.existsSync(trimmed)) {
-      raw = fs.readFileSync(trimmed, 'utf-8');
+    } else if (/\.ics$/i.test(trimmed) && fs.existsSync(trimmed)) {
+      raw = await fs.promises.readFile(trimmed, 'utf-8');
     } else {
       return null;
     }

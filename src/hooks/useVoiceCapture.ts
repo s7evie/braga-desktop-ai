@@ -15,6 +15,7 @@ export interface CapturedUtterance {
 interface UseVoiceCaptureOptions {
   autoStopOnSilence?: boolean;
   silenceDurationMs?: number;
+  disableSpeechRecognition?: boolean;
   onUtteranceReady: (utterance: CapturedUtterance) => void;
 }
 
@@ -62,7 +63,8 @@ function blobToBase64(blob: Blob): Promise<string> {
 
 export function useVoiceCapture({
   autoStopOnSilence = true,
-  silenceDurationMs = 950,
+  silenceDurationMs = 1200,
+  disableSpeechRecognition = false,
   onUtteranceReady,
 }: UseVoiceCaptureOptions) {
   const [isListening, setIsListening] = useState(false);
@@ -88,6 +90,15 @@ export function useVoiceCapture({
   const lastTickRef = useRef<number>(0);
   const silenceStartRef = useRef<number | null>(null);
   const stoppingRef = useRef(false);
+  const startingRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const onUtteranceRef = useRef(onUtteranceReady);
 
   useEffect(() => {
@@ -220,7 +231,8 @@ export function useVoiceCapture({
   }, [cleanupAudioResources]);
 
   const startListening = useCallback(async () => {
-    if (isListening || stoppingRef.current) return;
+    if (isListening || stoppingRef.current || startingRef.current) return;
+    startingRef.current = true;
     setMicError(null);
     setLiveTranscript('');
     transcriptRef.current = '';
@@ -235,6 +247,7 @@ export function useVoiceCapture({
     silenceStartRef.current = null;
 
     if (!navigator.mediaDevices?.getUserMedia) {
+      startingRef.current = false;
       setMicError('Microphone API unavailable in this browser context. Use the command input below.');
       return;
     }
@@ -247,12 +260,23 @@ export function useVoiceCapture({
           autoGainControl: true,
         },
       });
+      if (!mountedRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        startingRef.current = false;
+        return;
+      }
       mediaStreamRef.current = stream;
 
       // 1. Web Audio API frequency & RMS analyser for live waveform + VAD + direct PCM WAV capture
       const audioCtx = new AudioContext();
       if (audioCtx.state === 'suspended' && typeof audioCtx.resume === 'function') {
         await audioCtx.resume().catch(() => {});
+      }
+      if (!mountedRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        void audioCtx.close().catch(() => {});
+        startingRef.current = false;
+        return;
       }
       audioCtxRef.current = audioCtx;
       sampleRateRef.current = audioCtx.sampleRate || 48000;
@@ -272,6 +296,10 @@ export function useVoiceCapture({
         processor.onaudioprocess = (ev) => {
           const input = ev.inputBuffer.getChannelData(0);
           pcmChunksRef.current.push(new Float32Array(input));
+          // Cap capture buffer at ~60s to prevent unbounded memory growth
+          if (pcmChunksRef.current.length > 720) {
+            pcmChunksRef.current.shift();
+          }
         };
         source.connect(processor);
         processor.connect(silentGain);
@@ -357,15 +385,16 @@ export function useVoiceCapture({
       recorder.start(150);
       mediaRecorderRef.current = recorder;
 
-      // 3. Optional Chromium Web Speech interim transcript preview
-      const SpeechRecCtor =
-        (window as unknown as {
-          SpeechRecognition?: new () => SpeechRecognitionLike;
-          webkitSpeechRecognition?: new () => SpeechRecognitionLike;
-        }).SpeechRecognition ||
-        (window as unknown as {
-          webkitSpeechRecognition?: new () => SpeechRecognitionLike;
-        }).webkitSpeechRecognition;
+      // 3. Optional Chromium Web Speech interim transcript preview (skipped in offline LM Studio / Electron mode)
+      const SpeechRecCtor = disableSpeechRecognition
+        ? undefined
+        : (window as unknown as {
+            SpeechRecognition?: new () => SpeechRecognitionLike;
+            webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+          }).SpeechRecognition ||
+          (window as unknown as {
+            webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+          }).webkitSpeechRecognition;
 
       if (SpeechRecCtor) {
         try {
@@ -394,8 +423,10 @@ export function useVoiceCapture({
         }
       }
 
+      startingRef.current = false;
       setIsListening(true);
     } catch (err) {
+      startingRef.current = false;
       cleanupAudioResources();
       const msg =
         err instanceof Error && err.name === 'NotAllowedError'
@@ -403,7 +434,14 @@ export function useVoiceCapture({
           : 'No microphone detected on this machine. Use quick voice prompts or type below.';
       setMicError(msg);
     }
-  }, [autoStopOnSilence, cleanupAudioResources, isListening, silenceDurationMs, stopListening]);
+  }, [
+    autoStopOnSilence,
+    cleanupAudioResources,
+    disableSpeechRecognition,
+    isListening,
+    silenceDurationMs,
+    stopListening,
+  ]);
 
   const toggleListening = useCallback(() => {
     if (isListening) {

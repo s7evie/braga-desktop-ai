@@ -14,6 +14,12 @@ export interface WhisperPaths {
 const WHISPER_PROMPT =
   'Braga, hey Braga, Stevie, go back, go back a page, webcam, telemetry, timer, full screen, maximise, single image, select one, show transcription history, BBC iPlayer, iPlayer, Films, Elvis, Amandaland, Strike, The Running Grave, Series 1, Episode 1, Scotland, Scotland page, Edinburgh, Glasgow, UK, World, Business, Politics, Sport, Tynecastle Stadium, Hearts, open, close, confirm, cancel.';
 
+export function buildWhisperPrompt(customVocabulary?: string): string {
+  const extra = (customVocabulary || '').trim();
+  if (!extra) return WHISPER_PROMPT;
+  return `${WHISPER_PROMPT} ${extra}`.slice(0, 600);
+}
+
 interface WhisperServerState {
   child: ChildProcess;
   port: number;
@@ -55,14 +61,20 @@ export function resolveWhisperPaths(baseDir: string): WhisperPaths | null {
         ? srvDirect
         : undefined;
 
-    // Prefer higher-accuracy small.en model (much better on Scottish accents & proper names) with base.en fallback
+    // Prefer large-v3-turbo (best accuracy on Scottish/UK accents & proper names on RTX 4090) -> small.en -> base.en
+    const turboQ5 = path.join(root, 'ggml-large-v3-turbo-q5_0.bin');
+    const turboFull = path.join(root, 'ggml-large-v3-turbo.bin');
     const smallModel = path.join(root, 'ggml-small.en.bin');
     const baseModel = path.join(root, 'ggml-base.en.bin');
-    const model = fs.existsSync(smallModel)
-      ? smallModel
-      : fs.existsSync(baseModel)
-        ? baseModel
-        : null;
+    const model = fs.existsSync(turboQ5)
+      ? turboQ5
+      : fs.existsSync(turboFull)
+        ? turboFull
+        : fs.existsSync(smallModel)
+          ? smallModel
+          : fs.existsSync(baseModel)
+            ? baseModel
+            : null;
     if (executable && model) {
       return { executable, serverExecutable, model };
     }
@@ -98,7 +110,7 @@ function findFreeLoopbackPort(): Promise<number> {
 async function waitForServerHealth(
   port: number,
   child: ChildProcess,
-  timeoutMs = 8_000
+  timeoutMs = 20_000
 ): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -183,6 +195,8 @@ async function ensureWhisperServer(
         [
           '-m',
           paths.model,
+          '-l',
+          'en',
           '--host',
           '127.0.0.1',
           '--port',
@@ -250,7 +264,8 @@ process.on('exit', () => {
 
 async function transcribeViaServer(
   wavBuf: Buffer,
-  state: WhisperServerState
+  state: WhisperServerState,
+  customVocabulary?: string
 ): Promise<string | null> {
   const form = new FormData();
   const arrayBuf = wavBuf.buffer.slice(
@@ -260,7 +275,8 @@ async function transcribeViaServer(
   form.append('file', new Blob([arrayBuf], { type: 'audio/wav' }), 'utterance.wav');
   form.append('temperature', '0.0');
   form.append('response_format', 'json');
-  form.append('prompt', WHISPER_PROMPT);
+  form.append('language', 'en');
+  form.append('prompt', buildWhisperPrompt(customVocabulary));
 
   const res = await fetch(`http://127.0.0.1:${state.port}/inference`, {
     method: 'POST',
@@ -279,7 +295,8 @@ async function transcribeViaServer(
 
 async function transcribeViaCli(
   wavBuf: Buffer,
-  paths: WhisperPaths
+  paths: WhisperPaths,
+  customVocabulary?: string
 ): Promise<string | null> {
   const wavFile = path.join(
     os.tmpdir(),
@@ -312,6 +329,8 @@ async function transcribeViaCli(
         [
           '-m',
           paths.model,
+          '-l',
+          'en',
           '-f',
           wavFile,
           '-t',
@@ -324,7 +343,7 @@ async function transcribeViaCli(
           '-nt',
           '-np',
           '--prompt',
-          WHISPER_PROMPT,
+          buildWhisperPrompt(customVocabulary),
         ],
         {
           cwd: path.dirname(paths.executable),
@@ -374,7 +393,8 @@ async function transcribeViaCli(
  */
 export async function transcribeWithWhisper(
   audioBase64: string,
-  baseDir: string
+  baseDir: string,
+  customVocabulary?: string
 ): Promise<string | null> {
   if (!audioBase64) return null;
   const paths = resolveWhisperPaths(baseDir);
@@ -393,7 +413,7 @@ export async function transcribeWithWhisper(
     const state = await ensureWhisperServer(baseDir);
     if (state) {
       try {
-        return await transcribeViaServer(wavBuf, state);
+        return await transcribeViaServer(wavBuf, state, customVocabulary);
       } catch {
         // Server crashed or timed out; reset and fall back to one-shot CLI
         stopWhisperServer();
@@ -401,5 +421,5 @@ export async function transcribeWithWhisper(
     }
   }
 
-  return transcribeViaCli(wavBuf, paths);
+  return transcribeViaCli(wavBuf, paths, customVocabulary);
 }

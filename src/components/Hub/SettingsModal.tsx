@@ -1,5 +1,5 @@
 import { Eye, EyeOff, RefreshCw, Volume2, X } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type {
   AIProvider,
   AssistantConfig,
@@ -57,6 +57,15 @@ export function SettingsModal({
   const [speechRate, setSpeechRate] = useState(config.speechRate);
   const [globalShortcut, setGlobalShortcut] = useState(config.globalShortcut);
   const [alwaysOnTopHub, setAlwaysOnTopHub] = useState(config.alwaysOnTopHub);
+  const [bargeInEnabled, setBargeInEnabled] = useState(
+    config.bargeInEnabled !== false
+  );
+  const [followUpWindowEnabled, setFollowUpWindowEnabled] = useState(
+    config.followUpWindowEnabled !== false
+  );
+  const [customVocabulary, setCustomVocabulary] = useState(
+    config.customVocabulary || ''
+  );
   const [calendarIcsUrl, setCalendarIcsUrl] = useState(config.calendarIcsUrl || '');
   const [mailProvider, setMailProvider] = useState<'gmail' | 'outlook'>(
     config.mailProvider === 'outlook' ? 'outlook' : 'gmail'
@@ -92,6 +101,9 @@ export function SettingsModal({
       speechRate,
       globalShortcut,
       alwaysOnTopHub,
+      bargeInEnabled,
+      followUpWindowEnabled,
+      customVocabulary,
       calendarIcsUrl,
       mailProvider,
     });
@@ -99,8 +111,22 @@ export function SettingsModal({
     onClose();
   };
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div
+      className="modal-backdrop"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Braga Tactical AI Configuration"
+    >
       <form
         className="modal-panel"
         onClick={(e) => e.stopPropagation()}
@@ -487,6 +513,57 @@ export function SettingsModal({
                 if (next) setWakeWordEnabled(true);
               }}
             />
+          </div>
+
+          <div className="toggle-row">
+            <div>
+              <div style={{ fontSize: 12.5, fontWeight: 500 }}>
+                Voice Barge-In (Interrupt Mid-Sentence)
+              </div>
+              <div className="field-hint">
+                Start speaking while Braga is talking to immediately stop playback and issue a new directive
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              aria-label="Voice Barge-In (Interrupt Mid-Sentence)"
+              checked={bargeInEnabled}
+              onChange={(e) => setBargeInEnabled(e.target.checked)}
+            />
+          </div>
+
+          <div className="toggle-row">
+            <div>
+              <div style={{ fontSize: 12.5, fontWeight: 500 }}>
+                8-Second Follow-Up Listening Window
+              </div>
+              <div className="field-hint">
+                After Braga answers in Keyword mode, stay listening briefly for follow-ups without repeating “Braga”
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              aria-label="8-Second Follow-Up Listening Window"
+              checked={followUpWindowEnabled}
+              onChange={(e) => setFollowUpWindowEnabled(e.target.checked)}
+            />
+          </div>
+
+          <div className="field-group">
+            <label className="field-label" htmlFor="custom-vocab-input">
+              Custom Whisper Vocabulary (Optional)
+            </label>
+            <input
+              id="custom-vocab-input"
+              type="text"
+              className="field-input"
+              placeholder="e.g. Amandaland, Tynecastle, Claudio Braga, Hibs"
+              value={customVocabulary}
+              onChange={(e) => setCustomVocabulary(e.target.value)}
+            />
+            <span className="field-hint">
+              Comma-separated names, Scottish places, or TV shows to boost offline speech recognition accuracy.
+            </span>
           </div>
 
           <div className="field-group">

@@ -5,8 +5,8 @@ async function loadFreshBridge(): Promise<VoxDeskAPI> {
   vi.resetModules();
   delete window.voxdesk;
   localStorage.clear();
-  const mod = await import('../voxdeskBridge');
-  return mod.getVoxDesk();
+  const mod = await import('../browserPreviewBridge');
+  return mod.createBrowserPreviewBridge();
 }
 
 describe('voxdeskBridge (browser preview mode)', () => {
@@ -91,8 +91,8 @@ describe('voxdeskBridge (browser preview mode)', () => {
 
     // Re-import fresh bridge reading persisted config
     vi.resetModules();
-    const mod2 = await import('../voxdeskBridge');
-    const bridge2 = mod2.getVoxDesk();
+    const mod2 = await import('../browserPreviewBridge');
+    const bridge2 = mod2.createBrowserPreviewBridge();
     const reloaded = await bridge2.getConfig();
     expect(reloaded.provider).toBe('openai');
     expect(reloaded.speechRate).toBe(1.25);
@@ -101,8 +101,8 @@ describe('voxdeskBridge (browser preview mode)', () => {
     // Corrupt localStorage and verify default fallback
     localStorage.setItem('voxdesk.browser.config.v1', '{not-valid-json');
     vi.resetModules();
-    const mod3 = await import('../voxdeskBridge');
-    const recovered = await mod3.getVoxDesk().getConfig();
+    const mod3 = await import('../browserPreviewBridge');
+    const recovered = await mod3.createBrowserPreviewBridge().getConfig();
     expect(recovered.provider).toBe('gemini');
     expect(recovered.voiceOutputEnabled).toBe(true);
   });

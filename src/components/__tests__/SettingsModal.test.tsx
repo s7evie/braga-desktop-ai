@@ -60,10 +60,10 @@ describe('SettingsModal', () => {
 
     // Toggle VAD, Always Listening, and Always-on-Top (Electron-only toggle)
     const checkboxes = screen.getAllByRole('checkbox');
-    expect(checkboxes).toHaveLength(7); // TTS, VAD, Confirm, WebSearch, WakeWord, AlwaysListening, AlwaysOnTop
+    expect(checkboxes).toHaveLength(9); // TTS, VAD, Confirm, WebSearch, WakeWord, AlwaysListening, BargeIn, FollowUp, AlwaysOnTop
     await user.click(checkboxes[1]); // handsFreeVad -> true
     await user.click(checkboxes[5]); // alwaysListeningMode -> true (also enables wakeWordEnabled)
-    await user.click(checkboxes[6]); // alwaysOnTopHub -> true
+    await user.click(checkboxes[8]); // alwaysOnTopHub -> true
 
     // Submit form
     await user.click(screen.getByRole('button', { name: 'Save Settings' }));
@@ -97,7 +97,7 @@ describe('SettingsModal', () => {
     );
 
     // In browser preview mode, Electron-only alwaysOnTop toggle is hidden
-    expect(screen.getAllByRole('checkbox')).toHaveLength(6);
+    expect(screen.getAllByRole('checkbox')).toHaveLength(8);
 
     // Valid AQ. Gemini key should not trigger a format warning
     await user.type(screen.getByLabelText('Google Gemini API Key'), 'AQ.AbTestKey12345');

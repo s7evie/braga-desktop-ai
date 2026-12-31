@@ -8,6 +8,7 @@ import type {
   GroundingSource,
   InsightPayload,
   InsightWindowRecord,
+  MemoryFact,
   NotesPayload,
   ResearchPayload,
   TelemetryPayload,
@@ -18,6 +19,13 @@ import type {
   WindowPositionSpec,
   WindowSnapZone,
 } from '../types/assistant';
+import { safeParseModelJson as parseModelJsonWithNormalizer } from './orchestrator/jsonParser';
+import {
+  LOCAL_SYSTEM_PROMPT,
+  SYSTEM_PROMPT,
+  summarizeLongTermMemories,
+  summarizeOpenWindows,
+} from './orchestrator/prompts';
 
 export interface OrchestratorResult {
   transcript: string;
@@ -30,108 +38,6 @@ export interface OrchestratorResult {
   ignored?: boolean;
   error?: string;
 }
-
-const SYSTEM_PROMPT = `You are Braga, a sophisticated, composed, JARVIS-inspired voice-interactive personal AI assistant running on Stevie's Windows PC desktop HUD.
-
-CRITICAL BEHAVIOUR RULES:
-1. ALWAYS use British English (UK English, en-GB) spelling, phrasing, and conventions throughout both "spokenReply" and all window payloads (e.g., levelised, data centre, analyse, summarise, optimise, organise, minimise, colour, programme).
-2. The user's name is Stevie. NEVER call the user "sir", "ma'am", or use formal titles. Use the name "Stevie" sparingly — only when it feels genuinely natural (such as a greeting or important alert), NOT on every single sentence or routine reply.
-3. Keep "spokenReply" to 1 or 2 natural, articulate sentences (max ~35 words) in a calm, capable personal-assistant tone. NEVER read tables, raw code, or long bullet lists aloud.
-4. RESTRAINT RULE (CRITICAL): ONLY emit actions for windows or desktop commands that Stevie explicitly asked for or that are clearly essential. For simple conversational, factual, or quick questions, return "actions": [] and answer cleanly by voice. NEVER spawn unsolicited Code, Notes, or extra windows that Stevie did not request! Prefer 0 or 1 focused window unless Stevie explicitly asks for multiple.
-5. AVAILABLE FLOATING WINDOW TYPES (via "spawn_window"):
-   - "chart": metrics, comparisons, benchmarks, timelines, or numerical breakdowns.
-   - "research": structured executive briefs, summaries, and comparison tables.
-   - "code": ONLY when Stevie asks for code, scripts, or configuration examples.
-   - "notes": editable checklists, reminders, and scratchpads.
-   - "webcam": live PC webcam feed window (supports camera switching, mirroring, snapshots, and vision analysis). Use whenever Stevie asks to open the webcam or camera!
-   - "web": embedded live web browser window for a specific https:// URL (e.g., BBC Sport, BBC Business, Met Office weather, Wikipedia, news sites, market data, or image searches). IMPORTANT: If a "web" window is ALREADY open in CURRENT_OPEN_WINDOWS, reuse it with "update_window" (using its windowId) to navigate to the new URL — ONLY use "spawn_window" for a second web window if Stevie explicitly asks for a "new window", "another window", or "separate window". If CURRENT_OPEN_WINDOWS includes "pageLinks" or "navLinks" for an open web window and Stevie asks to open a story, article, headline, section, page, or link visible on that site (e.g. "Scotland", "UK", "Politics", "Business"), ALWAYS pick the exact matching URL from "navLinks" or "pageLinks" via "update_window" — NEVER run a DuckDuckGo search for a link visible on the page. If CURRENT_OPEN_WINDOWS includes "pageTextExcerpt" and Stevie asks to summarise the article, summarise it concisely in "spokenReply" with "actions": []. NEVER use google.com/search or investing.com (they block embedded views with 403/CAPTCHAs). For stock/index markets use "https://www.google.com/finance/markets/indexes" or "https://www.msn.com/en-gb/money/markets". For image searches ALWAYS use DuckDuckGo Images ("https://duckduckgo.com/?q=<encoded+query>&iax=images&ia=images") or Bing Images ("https://www.bing.com/images/search?q=<encoded+query>"). For general web searches use DuckDuckGo ("https://duckduckgo.com/?q=<encoded+query>") or Wikipedia.
-   - "telemetry": live Windows PC CPU, RAM, NVIDIA GPU/VRAM, top memory processes, drive storage, and network diagnostics window.
-   - "timer": live countdown timer(s), wall-clock reminders, or stopwatch with spoken completion alerts (e.g., "set a 10 minute timer for pasta").
-6. AVAILABLE DESKTOP CONTROL ACTIONS (via "system_command" — safely confirmed with Stevie before execution):
-   - { "command": "launch_app", "target": "chrome" | "edge" | "notepad" | "calculator" | "explorer" | "terminal" | "powershell" | "vscode" | "spotify" | "settings" | "taskmgr", "label": "Friendly App Name" }
-   - { "command": "focus_app" | "maximize_app" | "close_app", "target": "chrome" | "edge" | "notepad" | "calculator" | "terminal" | "powershell" | "vscode" | "spotify" | "settings" | "taskmgr", "label": "Friendly App Name" }
-   - { "command": "open_folder", "target": "downloads" | "documents" | "desktop" | "pictures" | "music" | "videos" | "home", "label": "Folder Name" }
-   - { "command": "open_url", "target": "https://...", "label": "Site Name" }
-   - { "command": "media_control", "target": "volume_up" | "volume_down" | "volume_mute" | "play_pause" | "next_track" | "prev_track", "label": "Action Name" }
-   - { "command": "spotify_search", "target": "spotify:search:<query>", "label": "Spotify Search" }
-   - { "command": "lock_pc", "target": "lock", "label": "Lock Workstation" }
-   - { "command": "save_screenshot", "target": "pictures" | "desktop" | "documents", "label": "Save Screenshot" }
-   - { "command": "export_window", "target": "desktop" | "documents", "label": "Export Window" }
-   - { "command": "find_files", "target": "folder|ext|query", "label": "Find Files" }
-   - { "command": "read_clipboard", "target": "read" | "summarise" | "grammar", "label": "Clipboard" }
-   - { "command": "update_config", "target": "JSON config patch", "label": "Braga Setting" }
-7. WINDOW CONTROL: If Stevie refers to an already-open window (check CURRENT_OPEN_WINDOWS), you have full spatial control:
-   - "update_window": update its payload with "windowId"
-   - "resize_window": scale/resize with "windowId" and "resize": { "scale": 2.0 } or { "preset": "maximize" | "large" | "medium" | "small" }
-   - "position_window": snap, dock, nudge, pin, or move across monitors using "windowId" and "position":
-     - "zone": "left-half" | "right-half" | "top-half" | "bottom-half" | "top-left" | "top-right" | "bottom-left" | "bottom-right" | "left-third" | "centre-third" | "right-third" | "left-two-thirds" | "right-two-thirds" | "centre" | "maximize" | "pip-top-right" | "pip-bottom-right" | "pip-top-left" | "pip-bottom-left"
-     - "display": "primary" | "next" | "previous" | 1 | 2 (for moving between monitors)
-     - "nudgeX" / "nudgeY": relative pixel shift
-     - "pinned": true | false (always-on-top)
-   - "arrange_windows": "tile" | "cascade" | "sideBySide" | "topBottom" | "focusLeft" | "swap" | "minimizeAll" | "closeAll"
-   - "close_window": close with "windowId"
-8. Always return STRICT valid JSON matching this schema (no markdown fences):
-{
-  "transcript": "Exact verbatim user question (transcribed if audio was provided)",
-  "spokenReply": "Short spoken response from Braga for TTS",
-  "ignored": false,
-  "actions": [
-    {
-      "action": "spawn_window" | "update_window" | "close_window" | "resize_window" | "position_window" | "arrange_windows" | "system_command",
-      "windowId": "required for update_window, close_window, resize_window, or position_window",
-      "windowType": "chart" | "research" | "code" | "notes" | "webcam" | "web" | "telemetry" | "timer",
-      "title": "Clear concise window title",
-      "arrangeMode": "tile" | "cascade" | "sideBySide" | "topBottom" | "focusLeft" | "swap" | "closeAll" | "minimizeAll",
-      "resize": { "scale": 2.0, "preset": "maximize" | "large" | "medium" | "small" },
-      "position": { "zone": "left-half", "display": "next", "pinned": true },
-      "systemCommand": { "command": "launch_app", "target": "chrome", "label": "Google Chrome" },
-      "payload": { ... }
-    }
-  ]
-}
-
-PAYLOAD SCHEMAS BY windowType:
-- "chart": { "kind": "chart", "chartType": "bar" | "line" | "breakdown", "subtitle": "...", "unit": "...", "kpis": [{ "label": "...", "value": "...", "delta": "...", "trend": "up" | "down" | "neutral" }], "series": [{ "key": "value", "name": "..." }], "data": [{ "label": "...", "value": 42 }], "takeaway": "..." }
-- "research": { "kind": "research", "category": "...", "executiveSummary": "...", "metrics": [{ "label": "...", "value": "..." }], "sections": [{ "heading": "...", "body": "...", "bullets": ["..."] }], "comparisonTable": { "headers": ["..."], "rows": [["..."]] }, "tags": ["..."] }
-- "code": { "kind": "code", "language": "typescript" | "python" | "bash" | "sql", "filename": "example.ts", "explanation": "...", "code": "...", "highlights": [{ "line": "...", "note": "..." }] }
-- "notes": { "kind": "notes", "summary": "...", "markdownBody": "...", "items": [{ "id": "item-1", "text": "...", "checked": false, "isTask": true }] }
-- "webcam": { "kind": "webcam", "label": "Live Camera Feed", "mirrored": true }
-- "web": { "kind": "web", "url": "https://www.bbc.co.uk/sport", "description": "BBC Sport" }
-- "telemetry": { "kind": "telemetry", "focus": "overview" | "cpu" | "memory" | "storage" }
-- "timer": { "kind": "timer", "timers": [{ "id": "timer-1", "label": "Pasta", "durationSec": 600, "remainingSec": 600, "running": true, "mode": "countdown" }] }`;
-
-/**
- * Compact system prompt for local LM Studio models (~3x fewer input tokens for faster prompt eval).
- */
-const LOCAL_SYSTEM_PROMPT = `You are Braga, Stevie's composed UK-English PC desktop assistant (British spelling; NEVER say "sir"; only use the name "Stevie" occasionally when it feels natural — NEVER append "Stevie" to every reply).
-Reply ONLY with raw valid JSON (no markdown, no explanation):
-{"transcript":"exact user request","spokenReply":"1 concise sentence (max 25 words)","actions":[]}
-
-RULES:
-- Simple factual questions, definitions, maths, unit conversions, greetings, thanks, or "remember X" statements -> ALWAYS return "actions": []. NEVER spawn or update a DuckDuckGo/web window unless Stevie explicitly asks to open, show, search, or browse a website, news, weather, markets, or images.
-- NEVER attempt banking, payments, transfers, or apps outside the allowlist — decline politely with "actions": [].
-- Reuse an existing "web" window via "update_window" + windowId unless Stevie asks for a new window.
-- If an open "web" window lists "pageLinks" or "navLinks" and Stevie asks to open a story/article/film/programme/section/page/link on that site (e.g. "Scotland", "UK", "Politics", "Elvis"), ALWAYS emit "update_window" with the matching URL from "navLinks" or "pageLinks" — NEVER say "Opening..." while returning "actions": [], and NEVER open a DuckDuckGo search instead.
-- CRITICAL: Whenever your "spokenReply" says you are opening, navigating, updating, or taking a note, you MUST include the corresponding action object in "actions" (never claim you opened something while returning "actions": []).
-- If an open "web" window includes "pageTextExcerpt" and Stevie asks to summarise the article, summarise it concisely in "spokenReply" with "actions": [].
-- NEVER use google.com/search, investing.com, or append &o=json / format=json to any URL. NEVER invent or guess BBC iPlayer PID URLs (like /episodes/p095...); for a specific show on BBC iPlayer ALWAYS use "https://www.bbc.co.uk/iplayer/search?q=SHOW_NAME". Use DuckDuckGo Images ("https://duckduckgo.com/?q=QUERY&iax=images&ia=images"), BBC ("https://www.bbc.co.uk/sport", "https://www.bbc.co.uk/news", "https://www.bbc.co.uk/news/scotland"), Google Finance ("https://www.google.com/finance/markets/indexes"), or DuckDuckGo ("https://duckduckgo.com/?q=QUERY").
-- For a SINGLE photo of a landmark/person/subject, set payload: {"kind":"web","url":"https://duckduckgo.com/?q=QUERY&iax=images&ia=images","singleImageQuery":"SUBJECT","displayMode":"image"}.
-
-PAYLOAD SHAPES (use exact keys):
-- chart: {"kind":"chart","chartType":"bar"|"line","subtitle":"...","series":[{"key":"value","name":"..."}],"data":[{"label":"...","value":42}],"takeaway":"..."}
-- code: {"kind":"code","language":"python"|"typescript","filename":"script.py","explanation":"...","code":"..."}
-- research: {"kind":"research","category":"...","executiveSummary":"...","sections":[{"heading":"...","body":"...","bullets":["..."]}]}
-- notes: {"kind":"notes","summary":"...","markdownBody":"...","items":[{"id":"n1","text":"...","checked":false,"isTask":true}]} (keep to max 6 concise items)
-- timer: {"kind":"timer","timers":[{"id":"t1","label":"...","durationSec":300,"remainingSec":300,"running":true,"mode":"countdown"}]}
-
-ACTIONS (every item in "actions" MUST be a flat object with an "action" field):
-- {"action":"spawn_window","windowType":"chart"|"research"|"code"|"notes"|"webcam"|"web"|"telemetry"|"timer","title":"...","payload":{"kind":"<same as windowType>",...}}
-- {"action":"update_window","windowId":"...","windowType":"...","title":"...","payload":{"kind":"...",...}}
-- {"action":"resize_window","windowId":"...","resize":{"scale":2.0,"preset":"maximize"|"large"|"medium"|"small"}}
-- {"action":"position_window","windowId":"...","position":{"zone":"left-half"|"right-half"|"top-half"|"bottom-half"|"top-left"|"top-right"|"bottom-left"|"bottom-right"|"left-third"|"centre-third"|"right-third"|"left-two-thirds"|"right-two-thirds"|"centre"|"maximize"|"pip-bottom-right","display":"next"|"primary"|2,"pinned":true}}
-- {"action":"arrange_windows","arrangeMode":"tile"|"cascade"|"sideBySide"|"topBottom"|"focusLeft"|"swap"|"minimizeAll"|"closeAll"}
-- {"action":"close_window","windowId":"..."}
-- {"action":"system_command","systemCommand":{"command":"launch_app"|"focus_app"|"maximize_app"|"close_app"|"open_folder"|"open_url"|"media_control","target":"...","label":"..."}}`;
 
 export function describeToolAction(act: ToolActionInstruction): string {
   if (act.action === 'spawn_window' && act.windowType) {
@@ -361,61 +267,6 @@ export function matchWakeWord(rawText: string): {
   }
 
   return { matched: false, command: '' };
-}
-
-function summarizeOpenWindows(openWindows: InsightWindowRecord[]): string {
-  if (openWindows.length === 0) {
-    return 'CURRENT_OPEN_WINDOWS: None.';
-  }
-  const summary = openWindows.map((w) => ({
-    windowId: w.id,
-    type: w.type,
-    title: w.title,
-    pinned: w.pinned,
-    preview:
-      w.payload.kind === 'chart'
-        ? {
-            chartType: w.payload.chartType,
-            labels: w.payload.data.map((d) => d.label),
-            series: w.payload.series.map((s) => s.key),
-          }
-        : w.payload.kind === 'research'
-          ? { summary: w.payload.executiveSummary.slice(0, 140) }
-          : w.payload.kind === 'code'
-            ? { language: w.payload.language, filename: w.payload.filename }
-            : w.payload.kind === 'notes'
-              ? { itemCount: w.payload.items.length }
-              : w.payload.kind === 'web'
-                ? {
-                    url: w.payload.url,
-                    ...(w.payload.pageTitle ? { pageTitle: w.payload.pageTitle } : {}),
-                    ...(w.payload.previousUrl ? { previousUrl: w.payload.previousUrl } : {}),
-                    ...(w.payload.pageTextExcerpt
-                      ? { pageTextExcerpt: w.payload.pageTextExcerpt.slice(0, 1400) }
-                      : {}),
-                    ...(w.payload.pageLinks && w.payload.pageLinks.length > 0
-                      ? {
-                          pageLinks: w.payload.pageLinks.slice(0, 24).map((lnk, i) => ({
-                            rank: i + 1,
-                            headline: lnk.text,
-                            url: lnk.url,
-                          })),
-                        }
-                      : {}),
-                    ...(w.payload.navLinks && w.payload.navLinks.length > 0
-                      ? {
-                          navLinks: w.payload.navLinks.slice(0, 24).map((lnk) => ({
-                            label: lnk.text,
-                            url: lnk.url,
-                          })),
-                        }
-                      : {}),
-                  }
-                : w.payload.kind === 'timer'
-                  ? { timers: w.payload.timers.map((t) => t.label) }
-                  : { kind: w.payload.kind },
-  }));
-  return `CURRENT_OPEN_WINDOWS:\n${JSON.stringify(summary, null, 2)}`;
 }
 
 /**
@@ -1279,7 +1130,7 @@ function matchDirectWindowCommand(
     .trim()
     .replace(/[.?!]+$/g, '')
     .match(
-      /^(?:(?:yes|ok|okay),?\s+)?(?:can\s+you\s+|could\s+you\s+)?(?:please\s+)?(?:open|play|watch|find|search(?:\s+for)?)\s+(.+?)\s+on\s+(?:the\s+)?((?:bbc\s+)?(?:iplayer|eye\s*player|eyepower)|netflix|prime\s+video|amazon\s+prime|channel\s*4|itvx)$/i
+      /^(?:(?:yes|ok|okay),?\s+)?(?:can\s+you\s+|could\s+you\s+)?(?:please\s+)?(?:open(?:\s+up)?|play|watch|find|search(?:\s+for)?)\s+(.+?)\s+on\s+(?:the\s+)?((?:bbc\s+)?(?:i\s*player|eye\s*player|eyepower)|bbc\s+a\s+player|netflix|prime\s+video|amazon\s+prime|channel\s*4|itvx)$/i
     );
   if (streamingShowMatch && streamingShowMatch[1].trim().length >= 2) {
     const showName = streamingShowMatch[1].trim();
@@ -1318,7 +1169,7 @@ function matchDirectWindowCommand(
 
   // Zero-latency local fast-path for signed-in / DRM streaming portals -> Hybrid desktop browser handoff
   const streamingMatch = q.match(
-    /^(?:(?:yes|ok|okay|no),?\s+)?(?:can\s+you\s+|could\s+you\s+)?(?:please\s+)?(?:open(?:\s+up)?|go\s+to|load|launch|show\s+me|pull\s+up|watch)\s+(?:the\s+)?((?:bbc\s+)?(?:iplayer|eye\s*player|eyepower)|netflix|disney\s*\+|disney\s+plus|prime\s+video|amazon\s+prime(?:\s+video)?|channel\s*4|itvx|itv\s*x)(?:\s+(?:home\s*page|homepage|main\s*page))?(?:\s+(?:and\s+|in\s+|on\s+)?(?:full\s*screen|maximised?|maximized?))?[.?!]*$/i
+    /^(?:(?:yes|ok|okay|no),?\s+)?(?:can\s+you\s+|could\s+you\s+)?(?:please\s+)?(?:open(?:\s+up)?|go(?:\s+back)?\s+to|load|launch|show\s+me|pull\s+up|watch)\s+(?:the\s+)?((?:bbc\s+)?(?:i\s*player|eye\s*player|eyepower)|bbc\s+a\s+player|netflix|disney\s*\+|disney\s+plus|prime\s+video|amazon\s+prime(?:\s+video)?|channel\s*4|itvx|itv\s*x)(?:\s+(?:home\s*page|homepage|main\s*page))?(?:\s+(?:and\s+|in\s+|on\s+)?(?:full\s*screen|maximised?|maximized?))?[.?!]*$/i
   );
   if (streamingMatch) {
     const phrase = streamingMatch[1].toLowerCase();
@@ -2029,10 +1880,10 @@ function matchDirectWindowCommand(
   // Zero-latency local fast-path for desktop browser Back / Forward / Full-Screen when no HUD window owns it
   if (
     (!activeWebWin || (activeWebWin.payload.kind === 'web' && !activeWebWin.payload.previousUrl)) &&
-    /\b(?:go\s+back(?:\s+a\s+page)?|back\s+to\s+(?:the\s+)?previous\s+page|previous\s+page|back\s+a\s+page)\b/i.test(
+    /\b(?:go\s+back(?:\s+a\s+page|\s+one\s+page|\s+to\s+(?:the\s+)?previous\s+page)?|previous\s+page|back\s+a\s+page)(?:\s+please)?$/i.test(
       q
     ) &&
-    !/\b(track|song|music|spotify)\b/i.test(q)
+    !/\b(track|song|music|spotify|table|bed|work|home|kitchen)\b/i.test(q)
   ) {
     return {
       transcript: rawText,
@@ -2074,9 +1925,9 @@ function matchDirectWindowCommand(
     };
   }
 
-  // Zero-latency local fast-path for Windows system media & volume controls (works with Spotify, YouTube, etc.)
+  // Zero-latency local fast-path for Windows system media & volume controls (works with Spotify, YouTube, Edge, etc.)
   if (
-    /^(?:can\s+you\s+)?(?:please\s+)?(?:press\s+(?:the\s+)?(?:play|pause)(?:\s+button)?|(?:play|resume|pause|stop)\s+(?:the\s+)?(?:music|song|track|audio|spotify|playback)(?:\s+on\s+spotify)?|(?:play|pause)\s+spotify|play\s+pause|pause|resume)$/i.test(
+    /^(?:can\s+you\s+)?(?:please\s+)?(?:press\s+(?:the\s+)?(?:play|pause)(?:\s+button)?|(?:play|resume|pause|stop)\s+(?:the\s+)?(?:music|song|track|audio|spotify|playback|it)(?:\s+on\s+spotify)?|(?:play|pause)\s+spotify|play\s+pause|play|pause|resume)$/i.test(
       q
     )
   ) {
@@ -2753,127 +2604,8 @@ function normalizeModelActions(rawActions: unknown): ToolActionInstruction[] {
   return normalized;
 }
 
-/**
- * Repairs minor JSON truncation (e.g. a local LLM stopping 1-2 closing brackets short)
- * so structured window actions still parse cleanly instead of being spoken as raw JSON.
- */
-function repairTruncatedJson(input: string): string {
-  const stack: string[] = [];
-  let inString = false;
-  let escaped = false;
-  for (let i = 0; i < input.length; i++) {
-    const ch = input[i];
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-    if (ch === '\\' && inString) {
-      escaped = true;
-      continue;
-    }
-    if (ch === '"') {
-      inString = !inString;
-      continue;
-    }
-    if (inString) continue;
-    if (ch === '{') stack.push('}');
-    else if (ch === '[') stack.push(']');
-    else if ((ch === '}' || ch === ']') && stack.length > 0 && stack[stack.length - 1] === ch) {
-      stack.pop();
-    }
-  }
-  if (inString || stack.length === 0 || stack.length > 4) return input;
-  return input + stack.reverse().join('');
-}
-
-function safeParseModelJson(
-  raw: string,
-  fallbackTranscript: string
-): {
-  transcript: string;
-  spokenReply: string;
-  actions: ToolActionInstruction[];
-  ignored?: boolean;
-} {
-  // Strip <think>...</think> reasoning blocks emitted by local reasoning models (e.g. Qwen/DeepSeek)
-  const withoutThink = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
-
-  let cleaned = withoutThink
-    .replace(/^```json\s*/i, '')
-    .replace(/^```\s*/i, '')
-    .replace(/\s*```$/, '')
-    .trim();
-
-  // If grounded text or prose wrapped the JSON object, extract from the first opening brace
-  const firstBrace = cleaned.indexOf('{');
-  const lastBrace = cleaned.lastIndexOf('}');
-  if (firstBrace >= 0) {
-    cleaned =
-      lastBrace > firstBrace
-        ? cleaned.slice(firstBrace, lastBrace + 1)
-        : cleaned.slice(firstBrace);
-  }
-
-  const parseCandidate = (candidate: string) =>
-    JSON.parse(candidate) as {
-      transcript?: string;
-      spokenReply?: string;
-      actions?: unknown;
-      ignored?: boolean;
-    };
-
-  let parsed: {
-    transcript?: string;
-    spokenReply?: string;
-    actions?: unknown;
-    ignored?: boolean;
-  } | null = null;
-
-  try {
-    parsed = parseCandidate(cleaned);
-  } catch {
-    if (cleaned.startsWith('{')) {
-      try {
-        parsed = parseCandidate(repairTruncatedJson(cleaned));
-      } catch {
-        parsed = null;
-      }
-    }
-  }
-
-  if (parsed) {
-    return {
-      transcript: parsed.transcript || fallbackTranscript || 'Voice query',
-      spokenReply:
-        parsed.ignored
-          ? ''
-          : parsed.spokenReply || 'Here is what I prepared for you.',
-      actions: normalizeModelActions(parsed.actions),
-      ignored: Boolean(parsed.ignored),
-    };
-  }
-
-  // Never speak raw JSON aloud if parsing still failed — try extracting spokenReply cleanly
-  const spokenMatch = cleaned.match(/"spokenReply"\s*:\s*"((?:[^"\\]|\\.)*)"/);
-  if (spokenMatch?.[1]) {
-    const unescaped = spokenMatch[1].replace(/\\"/g, '"').replace(/\\n/g, ' ').trim();
-    return {
-      transcript: fallbackTranscript || 'Voice query',
-      spokenReply: unescaped || 'Here is what I prepared for you.',
-      actions: [],
-      ignored: false,
-    };
-  }
-
-  // Graceful fallback if a local model replied in plain natural text instead of JSON
-  const plain = withoutThink.replace(/\s+/g, ' ').trim();
-  const safePlain = plain.startsWith('{') ? 'Done.' : plain;
-  return {
-    transcript: fallbackTranscript || 'Voice query',
-    spokenReply: safePlain || 'Here is what I prepared for you.',
-    actions: [],
-    ignored: false,
-  };
+function safeParseModelJson(raw: string, fallbackTranscript: string) {
+  return parseModelJsonWithNormalizer(raw, fallbackTranscript, normalizeModelActions);
 }
 
 function extractApiErrorMessage(rawBody: string): string {
@@ -2902,7 +2634,8 @@ async function callGeminiOrchestrator(
   req: AskAssistantRequest,
   openWindows: InsightWindowRecord[],
   config: AssistantConfig,
-  conversationHistory: ConversationTurn[]
+  conversationHistory: ConversationTurn[],
+  longTermMemories: MemoryFact[] = []
 ): Promise<OrchestratorResult> {
   const apiKey = sanitizeApiKey(config.geminiApiKey);
   const rawModel = config.geminiModel?.trim();
@@ -2941,13 +2674,13 @@ async function callGeminiOrchestrator(
     parts.push({
       text: `Verbatim-transcribe Stevie's exact spoken words from the audio into the "transcript" field (never write "Voice command" or a placeholder), provide a concise "spokenReply" addressing Stevie if appropriate (never "sir"), and emit ONLY the actions Stevie actually requested.${wakeNote}\n\n${summarizeOpenWindows(
         openWindows
-      )}`,
+      )}${summarizeLongTermMemories(longTermMemories)}`,
     });
   } else {
     parts.push({
       text: `USER_REQUEST: ${req.text || ''}${wakeNote}\n\n${summarizeOpenWindows(
         openWindows
-      )}`,
+      )}${summarizeLongTermMemories(longTermMemories)}`,
     });
   }
 
@@ -3180,7 +2913,8 @@ async function callOpenAIOrchestrator(
   req: AskAssistantRequest,
   openWindows: InsightWindowRecord[],
   config: AssistantConfig,
-  conversationHistory: ConversationTurn[]
+  conversationHistory: ConversationTurn[],
+  longTermMemories: MemoryFact[] = []
 ): Promise<OrchestratorResult> {
   const apiKey = sanitizeApiKey(config.openaiApiKey);
   let userText = req.text?.trim() || '';
@@ -3231,7 +2965,9 @@ async function callOpenAIOrchestrator(
   const visionHint = req.imageBase64
     ? '\nIMAGE ATTACHED: Answer Stevie by voice only with "actions": [] unless he explicitly asked to open a window.'
     : '';
-  const promptText = `USER_REQUEST: ${userText}${visionHint}\n\n${summarizeOpenWindows(openWindows)}`;
+  const promptText = `USER_REQUEST: ${userText}${visionHint}\n\n${summarizeOpenWindows(
+    openWindows
+  )}${summarizeLongTermMemories(longTermMemories)}`;
   const userMessageContent: unknown = req.imageBase64
     ? [
         { type: 'text', text: promptText },
@@ -3319,11 +3055,15 @@ async function callOpenAIOrchestrator(
   };
 }
 
+let cachedLmModel: { baseUrl: string; model: string; expiresAt: number } | null = null;
+
 export async function fetchLmStudioModels(
-  baseUrl = 'http://localhost:1234/v1'
+  baseUrl = 'http://127.0.0.1:1234/v1'
 ): Promise<string[]> {
   const cleanBase = baseUrl.trim().replace(/\/+$/, '');
-  const res = await fetch(`${cleanBase}/models`);
+  const res = await fetch(`${cleanBase}/models`, {
+    signal: AbortSignal.timeout(3_000),
+  });
   if (!res.ok) {
     throw new Error(`LM Studio server error (${res.status}) at ${cleanBase}/models`);
   }
@@ -3342,7 +3082,8 @@ async function callLmStudioOrchestrator(
   req: AskAssistantRequest,
   openWindows: InsightWindowRecord[],
   config: AssistantConfig,
-  conversationHistory: ConversationTurn[]
+  conversationHistory: ConversationTurn[],
+  longTermMemories: MemoryFact[] = []
 ): Promise<OrchestratorResult> {
   const cleanBase = (config.lmStudioBaseUrl || 'http://localhost:1234/v1')
     .trim()
@@ -3371,13 +3112,22 @@ async function callLmStudioOrchestrator(
 
   let model = config.lmStudioModel?.trim() || '';
   if (!model) {
-    const models = await fetchLmStudioModels(cleanBase);
-    if (models.length === 0) {
-      throw new Error(
-        `No model is currently loaded in LM Studio (${cleanBase}). Load a model and start the Local Server.`
-      );
+    if (
+      cachedLmModel &&
+      cachedLmModel.baseUrl === cleanBase &&
+      Date.now() < cachedLmModel.expiresAt
+    ) {
+      model = cachedLmModel.model;
+    } else {
+      const models = await fetchLmStudioModels(cleanBase);
+      if (models.length === 0) {
+        throw new Error(
+          `No model is currently loaded in LM Studio (${cleanBase}). Load a model and start the Local Server.`
+        );
+      }
+      model = models[0];
+      cachedLmModel = { baseUrl: cleanBase, model, expiresAt: Date.now() + 60_000 };
     }
-    model = models[0];
   }
 
   const historyMessages = conversationHistory.slice(-6).map((turn) => ({
@@ -3388,16 +3138,20 @@ async function callLmStudioOrchestrator(
   const visionHint = req.imageBase64
     ? '\nIMAGE ATTACHED: Answer Stevie by voice only with "actions": [] unless he explicitly asked to open a window.'
     : '';
-  const promptText = `USER_REQUEST: ${userText}${visionHint}\n\n${summarizeOpenWindows(openWindows)}`;
+  // Pass query hint so irrelevant background web page links/text aren't injected on simple Q&A
+  const promptText = `USER_REQUEST: ${userText}${visionHint}\n\n${summarizeOpenWindows(
+    openWindows,
+    userText
+  )}`;
   const isThinkingModel = /qwen|deepseek|qwq|r1|think/i.test(model);
-  const systemPrompt = isThinkingModel
-    ? `/no_think\n${LOCAL_SYSTEM_PROMPT}`
-    : LOCAL_SYSTEM_PROMPT;
+  // Keep long-term memories in the static system prefix so llama.cpp KV cache reuses them across turns
+  const memoryBlock = summarizeLongTermMemories(longTermMemories);
+  const systemPrompt = `${isThinkingModel ? `/no_think\n${LOCAL_SYSTEM_PROMPT}` : LOCAL_SYSTEM_PROMPT}${memoryBlock}`;
   const buildBody = (includeImage: boolean, includeNoThinkKwargs: boolean) =>
     JSON.stringify({
       model,
       temperature: 0.25,
-      max_tokens: 680,
+      max_tokens: 1200,
       ...(includeNoThinkKwargs && isThinkingModel
         ? { chat_template_kwargs: { enable_thinking: false } }
         : {}),
@@ -3425,6 +3179,7 @@ async function callLmStudioOrchestrator(
   let chatRes = await fetch(`${cleanBase}/chat/completions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    signal: AbortSignal.timeout(30_000),
     body: buildBody(Boolean(req.imageBase64), true),
   });
 
@@ -3433,6 +3188,7 @@ async function callLmStudioOrchestrator(
     chatRes = await fetch(`${cleanBase}/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(30_000),
       body: buildBody(false, false),
     });
   }
@@ -4225,7 +3981,8 @@ export async function processAssistantQuery(
   req: AskAssistantRequest,
   openWindows: InsightWindowRecord[],
   config: AssistantConfig,
-  conversationHistory: ConversationTurn[] = []
+  conversationHistory: ConversationTurn[] = [],
+  longTermMemories: MemoryFact[] = []
 ): Promise<OrchestratorResult> {
   // 1. Check instant local voice window-control commands first
   if (req.text) {
@@ -4246,13 +4003,31 @@ export async function processAssistantQuery(
 
   try {
     if (targetProvider === 'lmstudio') {
-      return await callLmStudioOrchestrator(req, openWindows, config, conversationHistory);
+      return await callLmStudioOrchestrator(
+        req,
+        openWindows,
+        config,
+        conversationHistory,
+        longTermMemories
+      );
     }
     if (targetProvider === 'gemini') {
-      return await callGeminiOrchestrator(req, openWindows, config, conversationHistory);
+      return await callGeminiOrchestrator(
+        req,
+        openWindows,
+        config,
+        conversationHistory,
+        longTermMemories
+      );
     }
     if (targetProvider === 'openai') {
-      return await callOpenAIOrchestrator(req, openWindows, config, conversationHistory);
+      return await callOpenAIOrchestrator(
+        req,
+        openWindows,
+        config,
+        conversationHistory,
+        longTermMemories
+      );
     }
     return runDemoInsightEngine(req.text || '', openWindows);
   } catch (err) {

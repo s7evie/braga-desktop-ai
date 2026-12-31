@@ -114,25 +114,27 @@ export async function synthesizeWithPiper(
 
       child.on('close', (code) => {
         clearTimeout(timer);
-        if (code !== 0 || !fs.existsSync(outFile)) {
+        if (code !== 0) {
           finish(null);
           return;
         }
-        try {
-          const wavBuf = fs.readFileSync(outFile);
-          if (wavBuf.length <= 44) {
-            finish(null);
-            return;
-          }
-          finish({
-            audioBase64: wavBuf.toString('base64'),
-            mimeType: 'audio/wav',
-          });
-        } catch {
-          finish(null);
-        }
+        void fs.promises
+          .readFile(outFile)
+          .then((wavBuf) => {
+            if (wavBuf.length <= 44) {
+              finish(null);
+              return;
+            }
+            finish({
+              audioBase64: wavBuf.toString('base64'),
+              mimeType: 'audio/wav',
+            });
+          })
+          .catch(() => finish(null));
       });
 
+      // Prevent unhandled EPIPE/EOF crash if piper.exe exits before stdin finishes writing
+      child.stdin.on('error', () => {});
       child.stdin.write(`${cleaned}\n`, 'utf-8');
       child.stdin.end();
     } catch {

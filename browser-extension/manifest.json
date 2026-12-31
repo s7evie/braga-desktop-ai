@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "Braga Desktop AI — Browser Bridge",
+  "version": "1.0.0",
+  "description": "Local-only loopback bridge (127.0.0.1) allowing Braga Desktop AI to switch tabs, navigate in place, and click Play/buttons inside your signed-in Edge or Chrome browser.",
+  "permissions": [
+    "tabs",
+    "scripting",
+    "alarms",
+    "activeTab"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:17420/*",
+    "http://*/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  }
+}

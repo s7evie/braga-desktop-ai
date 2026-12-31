@@ -349,12 +349,23 @@ export function WebWindowView({
         .catch(() => {});
     };
 
+    const onNavigate = (ev: Event) => {
+      const navUrl = (ev as Event & { url?: string }).url;
+      if (navUrl && /^https?:\/\//i.test(navUrl)) {
+        setUrlInput(navUrl);
+      }
+    };
+
     el.addEventListener('did-fail-load', onFailLoad);
     el.addEventListener('did-finish-load', onFinishLoad);
+    el.addEventListener('did-navigate', onNavigate);
+    el.addEventListener('did-navigate-in-page', onNavigate);
     return () => {
       cleanupTimers.forEach((t) => window.clearTimeout(t));
       el.removeEventListener('did-fail-load', onFailLoad);
       el.removeEventListener('did-finish-load', onFinishLoad);
+      el.removeEventListener('did-navigate', onNavigate);
+      el.removeEventListener('did-navigate-in-page', onNavigate);
     };
   }, [activeUrl, attemptAutoHeal, reloadNonce, voxdesk]);
 
@@ -590,7 +601,14 @@ export function WebWindowView({
         <button
           type="button"
           className="toolbar-btn"
-          onClick={() => setReloadNonce((n) => n + 1)}
+          onClick={() => {
+            const el = webviewRef.current as (HTMLElement & { reload?: () => void }) | null;
+            if (voxdesk.isElectron && el?.reload) {
+              el.reload();
+            } else {
+              setReloadNonce((n) => n + 1);
+            }
+          }}
           title="Reload page"
         >
           <RotateCw size={12} />
@@ -658,7 +676,7 @@ export function WebWindowView({
             key: `${activeUrl}-${reloadNonce}`,
             src: activeUrl,
             className: 'web-frame',
-            allowpopups: 'true',
+            partition: 'persist:braga-webview',
           })
         ) : (
           <iframe

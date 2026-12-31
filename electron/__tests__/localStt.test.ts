@@ -19,7 +19,7 @@ describe('electron/localStt (offline whisper.cpp)', () => {
     const paths = resolveWhisperPaths(baseDir);
     expect(paths).not.toBeNull();
     expect(paths?.serverExecutable).toMatch(/whisper-server(\.exe)?$/);
-    expect(paths?.model).toMatch(/ggml-(small|base)\.en\.bin$/);
+    expect(paths?.model).toMatch(/ggml-(large-v3-turbo(?:-q5_0)?|(?:small|base)\.en)\.bin$/);
   });
 
   it('transcribes Scottish Alba WAV audio cleanly offline via warm whisper-server', async () => {
